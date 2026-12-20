@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puck bot wiring map</title>
+<meta name="claude:search" content="A wiring map for an ESP32 line-following robot car with an L298N motor driver, three IR line sensors and two HC-SR04 ultrasonic sensors. It shows a system diagram, an ESP32 pin map and a table of every wire grouped by subsystem, with boxes to record wire colours and tick off each reconnection. Works like a re-wiring checklist or harness diagram for cable management.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;600&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--ink:#fff;--soft:#d9cfe2;--dusk:#8f7aa8;--rose:#ff8fa3;--line:#3a2a42;
+--pw:#ff6b6b;--gnd:#b9b0c4;--drv:#7cc8ff;--mot:#ffb86b;--ir:#f4e27a;--fs:#d7a6ff;--rs:#7ee0c8}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:300 clamp(34px,5vw,52px)/1.05 "Inter Tight",Inter,sans-serif;margin:0 0 12px}
+h2{font:600 clamp(24px,3vw,32px)/1.1 "Inter Tight",Inter,sans-serif;margin:0 0 8px}
+h3{font:600 19px/1.2 Inter,sans-serif;margin:28px 0 6px}
+p{max-width:70ch;color:var(--soft);margin:0 0 12px}
+.lead{font-size:18px;color:var(--ink)}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:8px;padding-block:6px}
+nav a{flex:none;color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:22px;padding:10px 16px;font-size:15px}
+nav a:hover,nav a:focus-visible{border-color:var(--rose);outline:none}
+figure{margin:20px 0 0}
+figcaption{color:var(--soft);font-size:14px;margin-top:8px;max-width:70ch}
+svg{display:block;width:100%;height:auto}
+svg text{font-family:Inter,sans-serif;fill:var(--ink)}
+.alt{background:#22152a}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:16px}
+.checks div{border-top:3px solid var(--rose);padding-top:10px}
+.checks b{display:block;font-size:17px;margin-bottom:4px}
+.checks span{color:var(--soft);font-size:15px}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-size:15px}
+th{text-align:left;font-weight:600;color:var(--dusk);padding:8px 10px;border-bottom:1px solid var(--line)}
+td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+td.id{font-weight:600;white-space:nowrap}
+td.id i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+input[type=text]{font:16px Inter,sans-serif;width:100%;max-width:160px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:#120a16;color:var(--ink)}
+input[type=checkbox]{width:24px;height:24px;accent-color:var(--rose)}
+input:focus-visible{outline:2px solid var(--rose);outline-offset:2px}
+label.done{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+tr.ok td{color:var(--dusk)}
+.prog{display:flex;align-items:center;gap:14px;margin-top:18px}
+.bar{flex:1;height:10px;background:var(--line);border-radius:5px;overflow:hidden;max-width:420px}
+.bar div{height:100%;background:var(--rose);width:0}
+ol{padding-left:22px;max-width:75ch}
+ol li{margin-bottom:10px;color:var(--soft)}
+ol li b{color:var(--ink)}
+.note{border-left:3px solid var(--mot);padding:6px 12px;color:var(--soft);margin:10px 0;max-width:75ch}
+button{font:600 15px Inter,sans-serif;background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:22px;padding:10px 18px;min-height:44px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--rose);outline:none}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--dusk)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<h1>Puck bot wiring map</h1>
+<p class="lead">37 connections in 6 groups. Label both ends of every wire, then unplug and re-plug one group at a time, and the car comes back exactly as it was.</p>
+<nav class="scroll" aria-label="Sections">
+<a href="#check">Check first</a><a href="#pins">ESP32 pins</a><a href="#wires">Every wire</a><a href="#steps">Re-wiring steps</a><a href="#test">First power-up</a><a href="#bundles">Cable bundles</a>
+</nav>
+
+<figure>
+<svg viewBox="0 0 1000 560" role="img" aria-label="System diagram: power bank feeds the ESP32 by USB and the L298N by a spliced USB cable; ESP32 drives the L298N with six signals; L298N drives two motors; three IR sensors and two HC-SR04 sonars connect to ESP32 GPIOs and get power from the breadboard rails; all grounds are shared.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#d9cfe2"/></marker></defs>
+<g fill="none" stroke-width="2.5">
+<path d="M240 80 C320 80 340 230 398 232" stroke="var(--pw)" marker-end="url(#ar)"/>
+<path d="M140 122 V256" stroke="var(--pw)" marker-end="url(#ar)"/>
+<path d="M398 300 H244" stroke="var(--drv)" marker-end="url(#ar)"/>
+<path d="M90 372 L72 446" stroke="var(--mot)" marker-end="url(#ar)"/>
+<path d="M190 372 L208 446" stroke="var(--mot)" marker-end="url(#ar)"/>
+<path d="M758 105 C680 105 660 230 602 232" stroke="var(--ir)" marker-end="url(#ar)"/>
+<path d="M758 275 H602" stroke="var(--fs)" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M758 445 C680 445 660 330 602 330" stroke="var(--rs)" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M500 362 V418" stroke="var(--pw)" marker-end="url(#ar)"/>
+<path d="M622 445 H700 V150 H758 M700 320 H758 M700 490 H758" stroke="var(--gnd)" stroke-dasharray="6 5"/>
+<path d="M244 350 C300 350 320 450 378 450" stroke="var(--gnd)" stroke-dasharray="6 5"/>
+</g>
+<g stroke-width="2" fill="#22152a">
+<rect x="40" y="40" width="200" height="82" rx="10" stroke="var(--pw)"/>
+<rect x="400" y="198" width="200" height="164" rx="12" stroke="var(--rose)" stroke-width="3"/>
+<rect x="40" y="258" width="204" height="114" rx="10" stroke="var(--drv)"/>
+<rect x="16" y="448" width="112" height="62" rx="10" stroke="var(--mot)"/>
+<rect x="152" y="448" width="112" height="62" rx="10" stroke="var(--mot)"/>
+<rect x="760" y="60" width="224" height="90" rx="10" stroke="var(--ir)"/>
+<rect x="760" y="230" width="224" height="90" rx="10" stroke="var(--fs)"/>
+<rect x="760" y="400" width="224" height="90" rx="10" stroke="var(--rs)"/>
+<rect x="380" y="420" width="240" height="56" rx="8" stroke="var(--gnd)"/>
+</g>
+<g font-size="15" font-weight="600" text-anchor="middle">
+<text x="140" y="76">Power bank</text>
+<text x="500" y="270" font-size="20">ESP32</text>
+<text x="142" y="292">L298N driver</text>
+<text x="72" y="476">Left motor</text>
+<text x="208" y="476">Right motor</text>
+<text x="872" y="92">3 × IR (HW-201)</text>
+<text x="872" y="262">Front HC-SR04</text>
+<text x="872" y="432">Right HC-SR04</text>
+<text x="500" y="444">Breadboard rails</text>
+</g>
+<g font-size="12.5" text-anchor="middle" fill="var(--soft)">
+<text x="140" y="100">2 USB ports</text>
+<text x="500" y="294">DOIT DevKit V1</text>
+<text x="500" y="316">USB → right side</text>
+<text x="142" y="316">+12V(VS) · GND</text>
+<text x="142" y="336">ENA IN1 IN2 IN3 IN4 ENB</text>
+<text x="142" y="356">OUT1-2 · OUT3-4</text>
+<text x="72" y="496">OUT1 / OUT2</text>
+<text x="208" y="496">OUT3 / OUT4</text>
+<text x="872" y="116">OUT: L→13 · C→35 · R→34</text>
+<text x="872" y="136">VCC + GND from rails</text>
+<text x="872" y="286">Trig → 4 · Echo → 16</text>
+<text x="872" y="306">Echo via 1k / 2k divider</text>
+<text x="872" y="456">Trig → 22 · Echo → 23</text>
+<text x="872" y="476">Echo via 1k / 2k divider</text>
+<text x="500" y="464">+ 3V3 (verify) · − GND</text>
+</g>
+<g font-size="12.5" fill="var(--soft)">
+<text x="262" y="150">USB → micro-USB (5V)</text>
+<text x="150" y="196">spliced USB</text>
+<text x="150" y="214">red → +12V · black → GND</text>
+<text x="256" y="290">6 control wires</text>
+<text x="256" y="324" font-size="11.5">14 27 26 25 33 32</text>
+<text x="510" y="400">3V3 + GND</text>
+<text x="274" y="418">common GND</text>
+<text x="706" y="390" font-size="11.5">sensor</text>
+<text x="706" y="404" font-size="11.5">VCC/GND</text>
+</g>
+</svg>
+<figcaption>Solid arrows carry power or signals; dashed lines are shared ground and sensor supply from the breadboard rails. The power wiring is how it looks in your video; the signal pins come from your code.</figcaption>
+</figure>
+</div>
+</header>
+
+<section class="band alt" id="check">
+<div class="wrap">
+<h2>Check these four things before you unplug anything</h2>
+<p>The video is 720p, so wire colours at the pins can't be read from it. These four points decide whether the car is safe when you plug it back in.</p>
+<div class="checks">
+<div><b>C1 · What voltage is on the + rail?</b><span>Measure it with the ESP32 on. IR sensors on 5 V push 5 V into GPIO 13/34/35. HC-SR04s on 3.3 V with the 1k/2k divider only give about 2.2 V on Echo, which the ESP32 may not read.</span></div>
+<div><b>C2 · Is anything on VIN?</b><span>The micro-USB cable already powers the ESP32. Don't also feed VIN from the power bank, because two supplies on one board fight each other.</span></div>
+<div><b>C3 · Find the common GND</b><span>The wire joining L298N GND to ESP32 GND. Tag it first: without it the motors ignore the ESP32.</span></div>
+<div><b>C4 · Read the pin labels</b><span>Compare the white labels next to the ESP32 pins (D23, D22 …) with the map below. It assumes the antenna is on the left and the USB on the right.</span></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="pins">
+<div class="wrap">
+<h2>ESP32 pin map, positions counted from the antenna end</h2>
+<p>Coloured pins are in use. Leave <b style="color:var(--ink)">G12</b> empty: it's a boot pin, and anything plugged into it can stop the board from booting or flashing.</p>
+<figure class="scroll">
+<svg id="pinmap" viewBox="0 0 1000 330" role="img" aria-label="ESP32 DevKit V1 pin map: bottom row from antenna end EN, VP, VN, 34 IR right, 35 IR centre, 32 ENB, 33 IN4, 25 IN3, 26 IN2, 27 IN1, 14 ENA, 12 empty, 13 IR left, GND, VIN. Top row 23 right echo, 22 right trig, TX0, RX0, 21, 19, 18, 5, 17, 16 front echo, 4 front trig, 2 LED, 15, GND, 3V3." style="min-width:760px"></svg>
+<figcaption>Board seen from above as in your video: antenna on the left, micro-USB on the right. The bottom row is where most of your wires plug in.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band alt" id="wires">
+<div class="wrap">
+<h2>Every wire, by group</h2>
+<p>Write each wire's colour as you tape-label it, and tick it off once it's back in place. Your entries stay in this browser.</p>
+<div class="prog"><div class="bar"><div id="pbar"></div></div><span id="ptxt">0 of 37 reconnected</span><button type="button" id="reset">Clear ticks</button></div>
+<div id="groups"></div>
+<p class="note">Echo dividers: <b style="color:var(--ink)">Echo → 1 kΩ → ● → 2 kΩ → GND</b>, and the ● point goes to the ESP32 pin. Keep the two resistors on the breadboard next to the ESP32.</p>
+</div>
+</section>
+
+<section class="band" id="steps">
+<div class="wrap">
+<h2>Re-wiring steps: one group at a time, power last</h2>
+<ol>
+<li><b>Photograph every module from two angles.</b> These photos are your undo button.</li>
+<li><b>Remove power:</b> unplug both cables from the power bank and take the bank off the car.</li>
+<li><b>Label before you unplug:</b> wrap a masking-tape flag near both ends of each wire with its ID, for example "D2 G27→IN1", and fill in its colour above.</li>
+<li><b>Work one group at a time:</b> unplug, re-route, re-plug, tick, then the next group. Never have two groups loose at once.</li>
+<li><b>Order:</b> IR sensors → front sonar → right sonar → L298N control → motors → power.</li>
+<li><b>Motor wires:</b> mark which wire sits in which screw. A swapped pair makes that wheel run backwards.</li>
+<li><b>After each group,</b> give every wire a light tug and compare with your photo.</li>
+<li><b>Beep test with the multimeter before powering up.</b> Every GND point should beep to the − rail. The + rail to the − rail must <b>not</b> beep. Each GPIO wire should beep to its module pin.</li>
+</ol>
+</div>
+</section>
+
+<section class="band alt" id="test">
+<div class="wrap">
+<h2>First power-up: wheels off the floor</h2>
+<ol>
+<li><b>Laptop USB only,</b> with the motor supply unplugged. Watch the log.</li>
+<li><b>IR:</b> slide tape under each sensor. Its red LED should switch, and the log's IR field should read 100 for left, 010 for centre and 001 for right.</li>
+<li><b>Motors:</b> plug in the motor supply with the car still lifted. Both wheels should spin forward. With the tape under the left sensor, the left wheel should slow and the right speed up.</li>
+<li><b>Sonar:</b> the current sketch has sonar turned off, so rely on the beep test for now and check with TestSensors later.</li>
+</ol>
+</div>
+</section>
+
+<section class="band" id="bundles">
+<div class="wrap">
+<h2>Four bundles keep motor noise away from the sonar</h2>
+<table class="stack">
+<thead><tr><th>Bundle</th><th>Wires</th><th>Route</th></tr></thead>
+<tbody>
+<tr><td>A · Front harness</td><td>I1–I9, F1–F6</td><td>Along the centre line to the front, taped every 5 cm</td></tr>
+<tr><td>B · Right sonar</td><td>R1–R6</td><td>Along the right edge, with the divider resistors next to the ESP32</td></tr>
+<tr><td>C · Control ribbon</td><td>D1–D6</td><td>From bottom-row pins 6–11, kept flat and in the same order</td></tr>
+<tr><td>D · Motor power</td><td>P2, P3, M1–M4</td><td>Lower deck only, away from the Echo wires</td></tr>
+</tbody>
+</table>
+<p style="margin-top:14px">Use the shortest jumper that still leaves about 1 cm of slack, with no loops bigger than about 3 cm. Leave slack where the bamboo hook and arms move.</p>
+</div>
+</section>
+
+<script>
+{
+const G=[
+{n:"Power",c:"--pw",rows:[
+["P1","Power bank USB port 1","ESP32 micro-USB port","5 V + GND for the ESP32"],
+["P2","Power bank USB port 2 (spliced cable)","L298N +12V (VS) terminal","Motor supply, red wire (verify)"],
+["P3","Spliced cable, black wire","L298N GND terminal","Motor supply ground (verify)"],
+["P4","L298N GND terminal","ESP32 GND / − rail","Common ground: must exist"],
+["P5","ESP32 3V3 pin","Breadboard + rail","Sensor supply (verify voltage)"],
+["P6","ESP32 GND pin","Breadboard − rail","Sensor ground"]]},
+{n:"Motor-driver control",c:"--drv",note:"Remove the jumper caps on ENA and ENB; the wire goes on the pin that isn't the 5 V one.",rows:[
+["D1","ESP32 G14","L298N ENA","Left speed (PWM)"],
+["D2","ESP32 G27","L298N IN1","Left direction"],
+["D3","ESP32 G26","L298N IN2","Left direction"],
+["D4","ESP32 G25","L298N IN3","Right direction"],
+["D5","ESP32 G33","L298N IN4","Right direction"],
+["D6","ESP32 G32","L298N ENB","Right speed (PWM)"]]},
+{n:"Motors",c:"--mot",rows:[
+["M1","L298N OUT1","Left motor wire A","Mark before unscrewing"],
+["M2","L298N OUT2","Left motor wire B","Mark before unscrewing"],
+["M3","L298N OUT3","Right motor wire A","Mark before unscrewing"],
+["M4","L298N OUT4","Right motor wire B","Mark before unscrewing"]]},
+{n:"IR line sensors",c:"--ir",note:"Left and right as seen from behind the car, looking forward.",rows:[
+["I1","Left IR VCC","+ rail","Supply"],["I2","Left IR GND","− rail","Ground"],["I3","Left IR OUT","ESP32 G13","Line signal"],
+["I4","Centre IR VCC","+ rail","Supply"],["I5","Centre IR GND","− rail","Ground"],["I6","Centre IR OUT","ESP32 G35","Line signal"],
+["I7","Right IR VCC","+ rail","Supply"],["I8","Right IR GND","− rail","Ground"],["I9","Right IR OUT","ESP32 G34","Line signal"]]},
+{n:"Front sonar",c:"--fs",rows:[
+["F1","Front VCC","+ rail","Supply (verify 3.3 or 5 V)"],["F2","Front GND","− rail","Ground"],["F3","Front Trig","ESP32 G4","Trigger pulse"],
+["F4","Front Echo","1 kΩ end A","Echo, before divider"],["F5","1 kΩ end B (●)","ESP32 G16 + 2 kΩ end A","Echo, ~3.3 V"],["F6","2 kΩ end B","− rail","Divider ground"]]},
+{n:"Right sonar",c:"--rs",rows:[
+["R1","Right VCC","+ rail","Supply (verify 3.3 or 5 V)"],["R2","Right GND","− rail","Ground"],["R3","Right Trig","ESP32 G22","Trigger pulse"],
+["R4","Right Echo","1 kΩ end A","Echo, before divider"],["R5","1 kΩ end B (●)","ESP32 G23 + 2 kΩ end A","Echo, ~3.3 V"],["R6","2 kΩ end B","− rail","Divider ground"]]}];
+
+const K="puckbot-wiring-v1";
+let S={};
+try{S=JSON.parse(localStorage.getItem(K)||"{}")}catch(e){S={}}
+const save=()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}};
+const esc=s=>String(s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+
+const all=[];
+document.getElementById("groups").innerHTML=G.map(g=>`<h3>${g.n} <span style="color:var(--soft);font-weight:400">· ${g.rows.length} wires</span></h3>${g.note?`<p>${g.note}</p>`:""}<table class="stack"><thead><tr><th>ID</th><th>From</th><th>To</th><th>Carries</th><th>Colour</th><th>Done</th></tr></thead><tbody>${g.rows.map(r=>{all.push(r[0]);return `<tr id="row-${r[0]}"><td class="id"><i style="background:var(${g.c})"></i>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td><input type="text" id="col-${r[0]}" aria-label="Wire colour ${r[0]}" placeholder="colour"></td><td><label class="done"><input type="checkbox" id="done-${r[0]}" aria-label="${r[0]} reconnected"></label></td></tr>`}).join("")}</tbody></table>`).join("");
+
+const prog=()=>{const n=all.filter(i=>S["done-"+i]).length;document.getElementById("pbar").style.width=(n/all.length*100)+"%";document.getElementById("ptxt").textContent=`${n} of ${all.length} reconnected`;all.forEach(i=>document.getElementById("row-"+i).classList.toggle("ok",!!S["done-"+i]))};
+all.forEach(i=>{const c=document.getElementById("col-"+i),d=document.getElementById("done-"+i);if(S["col-"+i])c.value=S["col-"+i];d.checked=!!S["done-"+i]});
+document.getElementById("groups").addEventListener("input",e=>{const t=e.target;if(!t.id)return;S[t.id]=t.type==="checkbox"?t.checked:t.value;save();prog()});
+document.getElementById("groups").addEventListener("change",e=>{const t=e.target;if(t.type==="checkbox"){S[t.id]=t.checked;save();prog()}});
+document.getElementById("reset").addEventListener("click",()=>{all.forEach(i=>{S["done-"+i]=false;document.getElementById("done-"+i).checked=false});save();prog()});
+prog();
+
+addEventListener("claude:export",e=>e.detail.setRows("#groups tbody tr",G.flatMap(g=>g.rows.map(r=>({Group:g.n,ID:r[0],From:r[1],To:r[2],Carries:r[3],Colour:S["col-"+r[0]]||"",Done:S["done-"+r[0]]?"yes":"no"})))));
+
+const top=[["23","Echo R","--rs"],["22","Trig R","--rs"],["TX0"],["RX0"],["21"],["19"],["18"],["5"],["17"],["16","Echo F","--fs"],["4","Trig F","--fs"],["2","LED","--rose"],["15"],["GND","GND","--gnd"],["3V3","+ rail","--pw"]];
+const bot=[["EN"],["VP"],["VN"],["34","IR R","--ir"],["35","IR C","--ir"],["32","ENB","--drv"],["33","IN4","--drv"],["25","IN3","--drv"],["26","IN2","--drv"],["27","IN1","--drv"],["14","ENA","--drv"],["12","empty","--rose"],["13","IR L","--ir"],["GND","GND","--gnd"],["VIN","check","--soft"]];
+const x0=150,dx=52;
+const pin=(p,i,y,up)=>{const x=x0+i*dx,c=p[2]?`var(${p[2]})`:"var(--line)",ty=up?y-22:y+32,uy=up?y-42:y+52;return `<circle cx="${x}" cy="${y}" r="9" fill="${p[2]?c:'none'}" stroke="${c}" stroke-width="2.5"/><text x="${x}" y="${ty}" text-anchor="middle" font-size="13" font-weight="600">${esc(p[0])}</text>${p[1]?`<text x="${x}" y="${uy}" text-anchor="middle" font-size="12" style="fill:${c}">${esc(p[1])}</text>`:""}<text x="${x}" y="${up?y+28:y-18}" text-anchor="middle" font-size="11" style="fill:var(--dusk)">${i+1}</text>`};
+document.getElementById("pinmap").innerHTML=`<rect x="40" y="95" width="920" height="140" rx="12" fill="#22152a" stroke="var(--dusk)" stroke-width="2"/><rect x="52" y="115" width="70" height="100" rx="6" fill="none" stroke="var(--dusk)" stroke-dasharray="4 4"/><text x="87" y="170" text-anchor="middle" font-size="12" style="fill:var(--soft)">antenna</text><rect x="900" y="140" width="50" height="50" rx="6" fill="none" stroke="var(--dusk)"/><text x="925" y="170" text-anchor="middle" font-size="11" style="fill:var(--soft)">USB</text><text x="520" y="172" text-anchor="middle" font-size="15" style="fill:var(--soft)">ESP32 DevKit V1 (top view)</text>${top.map((p,i)=>pin(p,i,110,true)).join("")}${bot.map((p,i)=>pin(p,i,220,false)).join("")}`;
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
