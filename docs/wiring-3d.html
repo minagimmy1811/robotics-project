@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puck bot 3D wiring</title>
+<meta name="claude:search" content="An interactive 3D model of an ESP32 line-following robot car showing every wire as a 3D cable between its pins: L298N motor driver, two motors, three IR line sensors, two HC-SR04 ultrasonic sensors, breadboard and power bank. Rotate and zoom the car, tap a wire to see where it goes, lift the top deck, and step through the wire groups as a re-wiring checklist. Like an exploded harness view or a 3D wiring diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;600&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:#22152a;--ink:#fff;--soft:#d9cfe2;--dusk:#8f7aa8;--rose:#ff8fa3;--line:#3a2a42}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+#app{display:grid;grid-template-columns:minmax(0,1fr) 360px;height:100%}
+#view{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 35%,#2c1c35,#140b18)}
+#cv{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+#labels{position:absolute;inset:0;pointer-events:none}
+.lab{position:absolute;transform:translate(-50%,-100%);font-size:13px;line-height:1.2;background:rgba(20,11,24,.82);border:1px solid var(--line);padding:3px 8px;border-radius:8px;white-space:nowrap;color:var(--soft)}
+.lab.pin{color:#1a0f1f;background:#fff;border-color:#fff;font-weight:600}
+#title{position:absolute;left:16px;top:14px;pointer-events:none}
+h1{font:300 clamp(28px,4vw,44px)/1.05 "Inter Tight",Inter,sans-serif;margin:0}
+#title p{margin:6px 0 0;color:var(--soft);font-size:14px;max-width:46ch}
+.cams{position:absolute;left:16px;bottom:16px;display:flex;flex-wrap:wrap;gap:8px}
+button{font:600 14px Inter,sans-serif;color:var(--ink);background:rgba(34,21,42,.9);border:1px solid var(--line);border-radius:22px;padding:10px 16px;min-height:44px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--rose);outline:none}
+.cams button[aria-pressed=true]{border-color:var(--rose)}
+.chips button[aria-pressed=false]{opacity:.4;text-decoration:line-through}
+#loading{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);font-size:15px;padding:16px;text-align:center}
+aside{background:var(--panel);overflow-y:auto;padding:18px 18px 28px;border-left:1px solid var(--line)}
+aside h2{font:600 15px Inter,sans-serif;color:var(--dusk);margin:22px 0 8px}
+aside h2:first-child{margin-top:0}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{display:inline-flex;align-items:center;gap:8px;padding:8px 12px}
+.chips i,.wl i{display:inline-block;width:10px;height:10px;border-radius:50%}
+#info{background:#170d1c;border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:96px}
+#info b{font-size:18px}
+#info p{margin:6px 0 0;color:var(--soft);font-size:15px}
+#info .warn{color:#ffb86b}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+input[type=range]{flex:1;accent-color:var(--rose);min-height:44px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--rose)}
+label{display:inline-flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
+#step{background:#170d1c;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+#step b{display:block;font-size:17px}
+#step p{margin:4px 0 10px;color:var(--soft);font-size:14px}
+.wl{list-style:none;margin:0;padding:0}
+.wl li{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}
+.wl li button{flex:1;text-align:left;background:none;border:0;border-radius:0;padding:8px 0;font-weight:400;color:var(--soft)}
+.wl li button b{color:var(--ink);margin-right:6px}
+.wl li.sel button{color:var(--ink)}
+.wl li.sel{background:rgba(255,143,163,.12)}
+.wl li.ok button{color:var(--dusk);text-decoration:line-through}
+.prog{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:8px 0 4px}
+.prog div{height:100%;background:var(--rose);width:0}
+small{color:var(--dusk);font-size:13px}
+@media(max-width:820px){.cams{gap:6px;left:10px;bottom:10px}.cams button{padding:8px 12px;font-size:13px}#title p{display:none}#app{grid-template-columns:minmax(0,1fr);grid-template-rows:62vh auto;height:auto}#view{height:62vh}aside{border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div id="app">
+<div id="view">
+<canvas id="cv" aria-label="3D model of the robot car with every wire drawn between its pins. Drag to rotate, pinch or scroll to zoom, tap a wire to see where it goes."></canvas>
+<div id="labels"></div>
+<div id="title"><h1>Puck bot 3D wiring</h1><p>Drag to rotate, scroll or pinch to zoom, and tap any wire to see both of its ends.</p></div>
+<div class="cams" role="group" aria-label="Camera views">
+<button type="button" data-cam="iso">Overview</button><button type="button" data-cam="top">Top</button><button type="button" data-cam="front">Front</button><button type="button" data-cam="right">Right side</button><button type="button" data-cam="back">Rear</button>
+</div>
+<div id="loading">Loading the 3D view…</div>
+</div>
+<aside>
+<h2>Selected wire</h2>
+<div id="info"><b>Tap a wire</b><p>Its ID, both ends and what it carries show here, and the pin names appear on the model.</p></div>
+
+<h2>Groups</h2>
+<div class="chips" id="chips"></div>
+
+<h2>View</h2>
+<div class="row"><span>Lift top deck</span><input type="range" id="lift" min="0" max="9" step="0.1" value="0" aria-label="Lift the top deck to see underneath"></div>
+<div class="row"><label><input type="checkbox" id="showLabels" checked> Part labels</label><label><input type="checkbox" id="spin"> Slow spin</label></div>
+
+<h2>Re-wiring order</h2>
+<div id="step"></div>
+
+<h2>All 37 wires</h2>
+<div class="prog"><div id="pbar"></div></div>
+<small id="ptxt">0 of 37 reconnected</small>
+<ul class="wl" id="wl"></ul>
+<p><small>Part sizes and positions are close to your car but not measured. The pin-to-pin connections come from your code's pin map.</small></p>
+</aside>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const loading=document.getElementById("loading");
+if(!window.THREE||!THREE.OrbitControls){loading.textContent="The 3D library didn't load. Check your connection and reload the page.";throw new Error("three missing")}
+
+const GROUPS=[
+{k:"pw",n:"Power",c:0xff6b6b},{k:"drv",n:"Motor driver",c:0x7cc8ff},{k:"mot",n:"Motors",c:0xffb86b},
+{k:"ir",n:"IR sensors",c:0xf4e27a},{k:"fs",n:"Front sonar",c:0xd7a6ff},{k:"rs",n:"Right sonar",c:0x7ee0c8}];
+const GC=Object.fromEntries(GROUPS.map(g=>[g.k,g.c]));
+const hex=c=>"#"+c.toString(16).padStart(6,"0");
+
+/* ---------- anchor helpers (cm, y up, +z = front, +x = car's right) ---------- */
+const V=(x,y,z,top)=>L=>new THREE.Vector3(x,y+(top?L:0),z);
+const PZ=i=>-4.22-(i-1)*0.254;            // ESP32 pin position 1 = antenna end (front)
+const espB=i=>V(-1.66,9.65,PZ(i),1);       // bottom row: EN VP VN 34 35 32 33 25 26 27 14 12 13 GND VIN
+const espT=i=>V(1.66,9.65,PZ(i),1);        // top row: 23 22 TX RX 21 19 18 5 17 16 4 2 15 GND 3V3
+const railP=z=>V(2.45,9.65,z,1), railN=z=>V(2.15,9.65,z,1);
+const hdr=i=>V(-0.64+i*0.254,5.8,-2.55,0);  // L298N ENA IN1 IN2 IN3 IN4 ENB
+const T12=V(-0.6,5.95,-6.35,0),TG=V(0,5.95,-6.35,0);
+const OUT=[V(-1.95,5.95,-5.0,0),V(-1.95,5.95,-4.3,0),V(1.95,5.95,-4.3,0),V(1.95,5.95,-5.0,0)];
+const LM=[V(-1.0,3.9,-2.35,0),V(-1.0,3.9,-1.65,0)],RM=[V(1.0,3.9,-2.35,0),V(1.0,3.9,-1.65,0)];
+const IRX=[-2.2,0,2.2];
+const IR=(k,j)=>V(IRX[k]-0.254+j*0.254,4.55,12.25,0);       // j: VCC GND OUT
+const FS=j=>V(-0.38+j*0.254,7.7,11.55,0);                   // j: VCC Trig Echo GND
+const RS=j=>V(6.7,5.0,8.6-0.38+j*0.254,0);
+const PB1=V(-1.2,12.6,-3.1,1),PB2=V(1.0,12.6,-3.1,1),PB3=V(1.4,12.6,-3.1,1);
+const USB=V(0,10.45,-8.75,1);
+
+const irVia=(k,j)=>[V(IRX[k]+(k-1)*1.1+(j-1)*0.18,8.1,10.6,0),V(IRX[k]*0.8+(j-1)*0.18,10.4,8.8,1)];
+const fsVia=j=>[V(-0.38+j*0.25,10.6,9.0,1)];
+const rsVia=j=>[V(6.2,8.0,7.6-j*0.15,0),V(4.4,10.6,6.6-j*0.15,1)];
+const dVia=i=>[V(-4.2,10.6,-4.7+i*0.16,1),V(-6.5,8.4,-4.2+i*0.16,0),V(-3.2,6.9,-3.1+i*0.12,0)];
+
+/* id, group, from, to, carries, pin label at A, pin label at B, A, B, via, note */
+const W=[
+["P1","pw","Power bank USB port 1","ESP32 micro-USB port","5 V + GND for the ESP32","USB 1","micro-USB",PB1,USB,[V(-1.0,11.6,-9.9,1)],"Thick USB cable."],
+["P2","pw","Power bank USB port 2 (spliced cable, red)","L298N +12V (VS) terminal","Motor supply","USB 2","+12V",PB2,T12,[V(1.2,11.4,-10.4,1),V(-0.4,7.2,-10.4,0)],"Check it's the red wire of the taped cable."],
+["P3","pw","Spliced cable, black wire","L298N GND terminal","Motor supply ground","USB 2","GND",PB3,TG,[V(1.7,11.4,-10.7,1),V(0.4,7.2,-10.7,0)],"Check it's the black wire of the taped cable."],
+["P4","pw","L298N GND terminal","Breadboard − rail","Shared ground: must exist","GND","− rail",V(0.15,5.95,-6.35,0),railN(-8.8),[V(2.6,7.0,-10.2,0),V(2.9,10.6,-10.0,1)],"Without it the motors ignore the ESP32."],
+["P5","pw","ESP32 3V3 pin","Breadboard + rail","Sensor supply","3V3","+ rail",espT(15),railP(-8.2),[],"Measure this rail: 3.3 V or 5 V?"],
+["P6","pw","ESP32 GND pin","Breadboard − rail","Sensor ground","GND","− rail",espT(14),railN(-7.7),[],""],
+...["ENA","IN1","IN2","IN3","IN4","ENB"].map((p,i)=>{const pos=[11,10,9,8,7,6][i],g=["G14","G27","G26","G25","G33","G32"][i];
+ return ["D"+(i+1),"drv","ESP32 "+g,"L298N "+p,["Left speed (PWM)","Left direction","Left direction","Right direction","Right direction","Right speed (PWM)"][i],g,p,espB(pos),hdr(i),dVia(i),i==0||i==5?"Jumper cap removed; wire on the signal pin.":""]}),
+["M1","mot","L298N OUT1","Left motor wire A","Left motor","OUT1","motor A",OUT[0],LM[0],[V(-1.8,4.6,-3.4,0)],"Mark it before unscrewing."],
+["M2","mot","L298N OUT2","Left motor wire B","Left motor","OUT2","motor B",OUT[1],LM[1],[V(-1.5,4.6,-2.9,0)],"Mark it before unscrewing."],
+["M3","mot","L298N OUT3","Right motor wire A","Right motor","OUT3","motor A",OUT[2],RM[0],[V(1.5,4.6,-2.9,0)],"Mark it before unscrewing."],
+["M4","mot","L298N OUT4","Right motor wire B","Right motor","OUT4","motor B",OUT[3],RM[1],[V(1.8,4.6,-3.4,0)],"Mark it before unscrewing."],
+...[["Left",13,"G13"],["Centre",5,"G35"],["Right",4,"G34"]].flatMap(([s,pos,g],k)=>[
+ ["I"+(k*3+1),"ir",s+" IR VCC","Breadboard + rail","Supply","VCC","+ rail",IR(k,0),railP(5.2+k*0.6),irVia(k,0),"Should be 3.3 V, not 5 V."],
+ ["I"+(k*3+2),"ir",s+" IR GND","Breadboard − rail","Ground","GND","− rail",IR(k,1),railN(5.5+k*0.6),irVia(k,1),""],
+ ["I"+(k*3+3),"ir",s+" IR OUT","ESP32 "+g,"Line signal","OUT",g,IR(k,2),espB(pos),irVia(k,2),""]]),
+["F1","fs","Front sonar VCC","Breadboard + rail","Supply","VCC","+ rail",FS(0),railP(4.4),fsVia(0),"3.3 V or 5 V? Decides if the divider is needed."],
+["F2","fs","Front sonar GND","Breadboard − rail","Ground","GND","− rail",FS(3),railN(4.7),fsVia(3),""],
+["F3","fs","Front sonar Trig","ESP32 G4","Trigger pulse","Trig","G4",FS(1),espT(11),fsVia(1),""],
+["F4","fs","Front sonar Echo","1 kΩ resistor, end A","Echo, before divider","Echo","1k",FS(2),V(0.3,9.65,1.0,1),fsVia(2),""],
+["F5","fs","Divider middle point","ESP32 G16","Echo, about 3.3 V","1k/2k","G16",V(0.3,9.65,1.76,1),espT(10),[],""],
+["F6","fs","2 kΩ resistor, end B","Breadboard − rail","Divider ground","2k","− rail",V(1.9,9.65,1.76,1),railN(1.76),[],""],
+["R1","rs","Right sonar VCC","Breadboard + rail","Supply","VCC","+ rail",RS(0),railP(3.2),rsVia(0),"3.3 V or 5 V? Decides if the divider is needed."],
+["R2","rs","Right sonar GND","Breadboard − rail","Ground","GND","− rail",RS(3),railN(3.5),rsVia(3),""],
+["R3","rs","Right sonar Trig","ESP32 G22","Trigger pulse","Trig","G22",RS(1),espT(2),rsVia(1),""],
+["R4","rs","Right sonar Echo","1 kΩ resistor, end A","Echo, before divider","Echo","1k",RS(2),V(0.3,9.65,-1.0,1),rsVia(2),""],
+["R5","rs","Divider middle point","ESP32 G23","Echo, about 3.3 V","1k/2k","G23",V(0.3,9.65,-0.24,1),espT(1),[],""],
+["R6","rs","2 kΩ resistor, end B","Breadboard − rail","Divider ground","2k","− rail",V(1.9,9.65,-0.24,1),railN(-0.24),[],""]
+].map(r=>({id:r[0],g:r[1],from:r[2],to:r[3],what:r[4],la:r[5],lb:r[6],a:r[7],b:r[8],via:r[9],note:r[10]}));
+
+/* ---------- scene ---------- */
+const cv=document.getElementById("cv"),view=document.getElementById("view");
+const ren=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});ren.setClearColor(0x000000,0);
+ren.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();
+const cam=new THREE.PerspectiveCamera(38,1,0.1,500);
+const ctl=new THREE.OrbitControls(cam,cv);
+ctl.enableDamping=true;ctl.target.set(0,6,1);ctl.maxPolarAngle=Math.PI*0.495;ctl.minDistance=8;ctl.maxDistance=110;
+scene.add(new THREE.HemisphereLight(0xfff4fb,0x2a1830,0.85));
+const sun=new THREE.DirectionalLight(0xffffff,0.9);sun.position.set(18,30,22);scene.add(sun);
+const fill=new THREE.DirectionalLight(0xc9b6ff,0.35);fill.position.set(-20,10,-18);scene.add(fill);
+
+const M=(c,o={})=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:0.6,metalness:0.05},o));
+const box=(w,h,d,m,x,y,z,parent=scene)=>{const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);b.position.set(x,y,z);parent.add(b);return b};
+const cyl=(r,h,m,x,y,z,rx=0,rz=0,parent=scene,seg=24)=>{const c=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,seg),m);c.position.set(x,y,z);c.rotation.set(rx,0,rz);parent.add(c);return c};
+
+/* floor: white paper with the black tape line */
+box(70,0.05,90,M(0xece7ef,{roughness:0.95}),0,-0.03,4);
+box(2.0,0.02,90,M(0x111111,{roughness:0.4}),0,0.01,4);
+
+const top=new THREE.Group();scene.add(top);   // everything that lifts with the top deck
+const gold=M(0xd9b35a,{metalness:0.7,roughness:0.35});
+const acrylic=M(0xcfe6ff,{transparent:true,opacity:0.28,roughness:0.15});
+
+/* chassis */
+box(13,0.3,22,acrylic,0,4.6,1);
+box(12,0.3,19,acrylic,0,8.6,0,top);
+[[-5.2,-8],[5.2,-8],[-5.2,7.5],[5.2,7.5]].forEach(([x,z])=>cyl(0.35,3.7,gold,x,6.6,z));
+/* wheels + motors + caster */
+[-1,1].forEach(s=>{
+ const w=cyl(3.3,2.6,M(0x1b1b1d,{roughness:0.9}),s*8.4,3.3,-2,0,Math.PI/2,scene,32);
+ cyl(2.1,2.7,M(0xf2c230),s*8.4,3.3,-2,0,Math.PI/2,scene,6);
+ box(6.5,2.2,2.0,M(0xf2c230,{roughness:0.5}),s*4.2,3.3,-2);
+ box(0.15,0.5,0.8,gold,s*0.9,3.9,-2);
+});
+cyl(1.0,1.6,M(0xbfbfc4,{metalness:0.5}),0,1.0,8.5,0,Math.PI/2);
+cyl(0.9,2.2,M(0x9a9aa0,{metalness:0.6}),0,3.0,8.5);
+/* L298N */
+box(4.3,0.15,4.3,M(0xd4202a),0,5.35,-4.5);
+box(2.4,2.0,1.4,M(0x18181b,{metalness:0.4}),0,6.45,-5.2);
+[[-1.95,-4.65],[1.95,-4.65]].forEach(([x,z])=>box(0.8,0.9,1.5,M(0x1f6fd1),x,5.85,z));
+box(2.0,0.9,0.8,M(0x1f6fd1),0,5.85,-6.3);
+for(let i=0;i<6;i++)box(0.08,0.5,0.08,gold,-0.64+i*0.254,5.6,-2.55);
+/* breadboard + rails + ESP32 */
+box(5.5,0.9,16.5,M(0xf4f1ea,{roughness:0.8}),0,9.2,-1,top);
+box(0.08,0.02,16,M(0xe0313a),2.45,9.66,-1,top);box(0.08,0.02,16,M(0x2f63d8),2.15,9.66,-1,top);
+box(0.08,0.02,16,M(0xe0313a),-2.45,9.66,-1,top);box(0.08,0.02,16,M(0x2f63d8),-2.15,9.66,-1,top);
+box(2.8,0.15,5.1,M(0x1d1d22),0,10.45,-6,top);
+box(1.6,0.3,1.8,M(0xc6c8cc,{metalness:0.8,roughness:0.3}),0,10.65,-4.6,top);
+box(0.8,0.3,0.6,M(0xb8b8bc,{metalness:0.8}),0,10.6,-8.4,top);
+const ledMat=M(0x2a6bff,{emissive:0x2a6bff,emissiveIntensity:0.6});
+box(0.15,0.08,0.25,ledMat,0.7,10.55,-7.3,top);
+for(let i=1;i<=15;i++){box(0.1,0.7,0.1,gold,-1.15,10.0,PZ(i),top);box(0.1,0.7,0.1,gold,1.15,10.0,PZ(i),top)}
+/* divider resistors */
+const res=(x1,z1,x2,z2,bands)=>{const a=new THREE.Vector3(x1,9.85,z1),b=new THREE.Vector3(x2,9.85,z2),len=a.distanceTo(b);
+ const g=new THREE.Group();g.position.copy(a.clone().lerp(b,0.5));g.lookAt(b);top.add(g);
+ const body=new THREE.Mesh(new THREE.CylinderGeometry(0.13,0.13,len*0.55,16),M(0xd7c49a));body.rotation.x=Math.PI/2;g.add(body);
+ const lead=new THREE.Mesh(new THREE.CylinderGeometry(0.025,0.025,len,6),M(0xcfcfd4,{metalness:0.8}));lead.rotation.x=Math.PI/2;g.add(lead);
+ bands.forEach((c,i)=>{const b2=new THREE.Mesh(new THREE.CylinderGeometry(0.14,0.14,0.04,16),M(c));b2.rotation.x=Math.PI/2;b2.position.z=-len*0.2+i*len*0.13;g.add(b2)})};
+res(0.8,1.0,0.8,1.76,[0x6b3b1a,0x111111,0xd2261f]);res(0.8,1.76,1.9,1.76,[0xd2261f,0x111111,0xd2261f]);
+res(0.8,-1.0,0.8,-0.24,[0x6b3b1a,0x111111,0xd2261f]);res(0.8,-0.24,1.9,-0.24,[0xd2261f,0x111111,0xd2261f]);
+/* power bank on skewers */
+box(6.5,1.6,10,M(0xf3f3f3,{roughness:0.5,transparent:true,opacity:0.55,depthWrite:false}),0,12.6,2,top);
+[[-1.2,-3.08],[1.2,-3.08]].forEach(([x,z])=>box(0.9,0.35,0.1,M(0x222222),x,12.6,z,top));
+[[-2.8,-2],[2.8,-2],[-2.8,6],[2.8,6]].forEach(([x,z])=>cyl(0.12,3.2,M(0xd9b98a),x,10.3,z,0,0,top,8));
+/* IR sensors */
+const blue=M(0x1c4fbf);
+IRX.forEach(x=>{const g=new THREE.Group();g.position.set(x,2.8,12.25);g.rotation.x=-0.12;scene.add(g);
+ box(1.4,3.2,0.15,blue,0,0,0,g);box(0.5,0.5,0.5,M(0x2f7ff0),0.2,0.4,0.25,g);
+ cyl(0.22,0.9,M(0x111111),-0.25,-1.9,0,0,0,g,12);cyl(0.22,0.9,M(0xdfe9ff,{transparent:true,opacity:0.8}),0.25,-1.9,0,0,0,g,12);
+ for(let j=0;j<3;j++)box(0.08,0.5,0.08,gold,-0.254+j*0.254,1.75,0,g)});
+/* front sonar */
+box(4.5,2.0,0.15,blue,0,6.6,11.6);
+[-1.3,1.3].forEach(x=>{cyl(0.8,1.2,M(0xc6c8cc,{metalness:0.8,roughness:0.3}),x,6.5,12.25,Math.PI/2);cyl(0.62,1.22,M(0x2a2a2e),x,6.5,12.26,Math.PI/2)});
+for(let j=0;j<4;j++)box(0.08,0.5,0.08,gold,-0.38+j*0.254,7.8,11.6);
+/* right sonar */
+box(0.15,2.0,4.5,blue,6.7,3.9,8.6);
+[-1.3,1.3].forEach(z=>{cyl(0.8,1.2,M(0xc6c8cc,{metalness:0.8,roughness:0.3}),7.35,3.8,8.6+z,0,Math.PI/2);cyl(0.62,1.22,M(0x2a2a2e),7.36,3.8,8.6+z,0,Math.PI/2)});
+for(let j=0;j<4;j++)box(0.08,0.5,0.08,gold,6.7,5.1,8.6-0.38+j*0.254);
+/* bamboo hook */
+const bamboo=M(0xd9b98a,{roughness:0.8});
+[-4,4].forEach(x=>{const s=cyl(0.15,20,bamboo,x,1.6,22,Math.PI/2,0,scene,8)});
+cyl(0.15,8.6,bamboo,0,1.6,31.6,0,Math.PI/2,scene,8);
+
+/* ---------- wires ---------- */
+let L=0,sel=null;
+const show=Object.fromEntries(GROUPS.map(g=>[g.k,true]));
+let stepIdx=-1;
+const up=new THREE.Vector3(0,0.9,0);
+const curveOf=w=>{const a=w.a(L),b=w.b(L),pts=[a,a.clone().add(up)];
+ if(w.via.length)w.via.forEach(f=>pts.push(f(L)));
+ else{const m=a.clone().lerp(b,0.5);m.y=Math.max(a.y,b.y)+0.9+a.distanceTo(b)*0.06;pts.push(m)}
+ pts.push(b.clone().add(up),b);return new THREE.CatmullRomCurve3(pts,false,"centripetal")};
+const tipGeo=new THREE.SphereGeometry(0.13,12,8);
+W.forEach(w=>{
+ w.mat=M(GC[w.g],{roughness:0.45,emissive:GC[w.g],emissiveIntensity:0.08,transparent:true,opacity:1});
+ w.mesh=new THREE.Mesh(new THREE.BufferGeometry(),w.mat);w.mesh.userData.w=w;scene.add(w.mesh);
+ w.ta=new THREE.Mesh(tipGeo,w.mat);w.tb=new THREE.Mesh(tipGeo,w.mat);scene.add(w.ta,w.tb);
+});
+const rebuild=()=>{top.position.y=L;W.forEach(w=>{const c=curveOf(w);w.mesh.geometry.dispose();
+ w.mesh.geometry=new THREE.TubeGeometry(c,Math.max(40,Math.round(c.getLength()*3)),w.id==="P1"?0.14:0.075,8,false);
+ w.ta.position.copy(w.a(L));w.tb.position.copy(w.b(L))})};
+rebuild();
+
+const STEPS=[
+{g:"ir",t:"1 · IR sensors",p:"Label and re-route the 9 IR wires first. They run from the front up to the rails and the ESP32's bottom row."},
+{g:"fs",t:"2 · Front sonar",p:"4 wires plus the divider. Keep them behind the sonar so nothing sits in front of the transducers."},
+{g:"rs",t:"3 · Right sonar",p:"4 wires plus the divider. Route them along the right edge, away from the motor wires."},
+{g:"drv",t:"4 · L298N control",p:"6 neighbouring wires, bottom row positions 6–11. Keep them as a flat ribbon in the same order."},
+{g:"mot",t:"5 · Motors",p:"Mark which wire sits in which screw terminal. A swapped pair makes that wheel run backwards."},
+{g:"pw",t:"6 · Power, last",p:"Unplug the power bank before you start. Reconnect power only after the multimeter beep test."}];
+
+const restyle=()=>{
+ const focusG=stepIdx>=0?STEPS[stepIdx].g:null;
+ W.forEach(w=>{const vis=show[w.g];w.mesh.visible=w.ta.visible=w.tb.visible=vis;
+  const dim=(sel&&sel!==w)||(focusG&&w.g!==focusG&&sel!==w);
+  w.mat.opacity=dim?0.12:1;w.mat.depthWrite=!dim;
+  w.mat.emissive.setHex(sel===w?0xffffff:GC[w.g]);w.mat.emissiveIntensity=sel===w?0.55:0.08;
+  w.mesh.renderOrder=sel===w?2:0});
+};
+
+/* ---------- labels ---------- */
+const labBox=document.getElementById("labels");
+const PARTS=[["ESP32",V(0,11.3,-6,1)],["Breadboard",V(-2.9,10.2,3,1)],["+ / − rails",V(2.6,10.1,6.6,1)],["Power bank",V(0,13.6,4.5,1)],["1k/2k dividers",V(1.4,10.3,0.8,1)],
+["L298N",V(0,7.7,-5.2,0)],["Left motor",V(-5,1.6,-3.3,0)],["Right motor",V(5,1.6,-3.3,0)],["IR L",V(-2.2,0.9,12.9,0)],["IR C",V(0,0.9,12.9,0)],["IR R",V(2.2,0.9,12.9,0)],
+["Front sonar",V(0,8.5,12.5,0)],["Right sonar",V(7.6,5.4,8.6,0)]].map(([t,f])=>{const d=document.createElement("div");d.className="lab";d.textContent=t;labBox.appendChild(d);return {d,f}});
+const pinA=document.createElement("div"),pinB=document.createElement("div");pinA.className=pinB.className="lab pin";labBox.append(pinA,pinB);
+const tmp=new THREE.Vector3();
+const place=(d,p)=>{tmp.copy(p).project(cam);const vis=tmp.z<1&&Math.abs(tmp.x)<1.1&&Math.abs(tmp.y)<1.1;d.style.display=vis?"":"none";
+ if(vis){d.style.left=((tmp.x+1)/2*view.clientWidth)+"px";d.style.top=((1-tmp.y)/2*view.clientHeight-6)+"px"}};
+const showLabels=document.getElementById("showLabels");
+
+/* ---------- panel ---------- */
+const info=document.getElementById("info"),wl=document.getElementById("wl"),chips=document.getElementById("chips");
+const KEY="puckbot-3d-v1";let done={};
+try{done=JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){done={}}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(done))}catch(e){}};
+const esc=s=>String(s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+
+chips.innerHTML=GROUPS.map(g=>`<button type="button" aria-pressed="true" data-g="${g.k}"><i style="background:${hex(g.c)}"></i>${g.n} · ${W.filter(w=>w.g===g.k).length}</button>`).join("");
+chips.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const k=b.dataset.g;show[k]=!show[k];b.setAttribute("aria-pressed",show[k]);if(sel&&!show[sel.g])select(null);restyle()});
+
+wl.innerHTML=W.map(w=>`<li id="li-${w.id}"><i style="background:${hex(GC[w.g])}"></i><button type="button" data-id="${w.id}"><b>${w.id}</b>${esc(w.la)} → ${esc(w.lb)}</button><input type="checkbox" id="d-${w.id}" aria-label="${w.id} reconnected"></li>`).join("");
+const prog=()=>{const n=W.filter(w=>done[w.id]).length;document.getElementById("pbar").style.width=(n/W.length*100)+"%";
+ document.getElementById("ptxt").textContent=`${n} of ${W.length} reconnected`;W.forEach(w=>document.getElementById("li-"+w.id).classList.toggle("ok",!!done[w.id]))};
+W.forEach(w=>document.getElementById("d-"+w.id).checked=!!done[w.id]);
+wl.addEventListener("change",e=>{const t=e.target;if(t.type!=="checkbox")return;done[t.id.slice(2)]=t.checked;save();prog();renderStep()});
+wl.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const w=W.find(x=>x.id===b.dataset.id);if(!show[w.g]){show[w.g]=true;chips.querySelector(`[data-g="${w.g}"]`).setAttribute("aria-pressed","true")}select(sel===w?null:w,true)});
+prog();
+
+function select(w,fly){
+ sel=w;W.forEach(x=>document.getElementById("li-"+x.id).classList.toggle("sel",x===w));
+ if(!w){info.innerHTML=`<b>Tap a wire</b><p>Its ID, both ends and what it carries show here, and the pin names appear on the model.</p>`}
+ else{const gn=GROUPS.find(g=>g.k===w.g).n;
+  info.innerHTML=`<b style="color:${hex(GC[w.g])}">${w.id}</b> <small>${esc(gn)}</small><p><b style="font-size:15px;color:var(--ink)">${esc(w.from)}</b> → <b style="font-size:15px;color:var(--ink)">${esc(w.to)}</b></p><p>Carries: ${esc(w.what)}</p>${w.note?`<p class="warn">${esc(w.note)}</p>`:""}`;
+  if(fly){const m=w.a(L).clone().lerp(w.b(L),0.5),d=new THREE.Vector3(m.x,0,m.z-1);if(d.length()<3)d.set(1,0,1);d.normalize().multiplyScalar(20);goTo(m.clone().add(d).add(new THREE.Vector3(0,14,0)),m)}}
+ restyle();
+}
+
+const stepBox=document.getElementById("step");
+function renderStep(){
+ if(stepIdx<0){stepBox.innerHTML=`<p>Show one group at a time, in a safe order, with the rest faded out.</p><button type="button" id="sgo">Start step by step</button>`;return}
+ const s=STEPS[stepIdx],ws=W.filter(w=>w.g===s.g),n=ws.filter(w=>done[w.id]).length;
+ stepBox.innerHTML=`<b>${s.t}</b><p>${s.p}</p><p>${n} of ${ws.length} ticked in the list below.</p><div class="row"><button type="button" id="sprev"${stepIdx==0?" disabled":""}>Back</button><button type="button" id="snext">${stepIdx==STEPS.length-1?"Finish":"Next group"}</button><button type="button" id="sexit">Show all</button></div>`;
+}
+stepBox.addEventListener("click",e=>{const id=e.target.id;
+ if(id==="sgo")stepIdx=0;else if(id==="sprev")stepIdx=Math.max(0,stepIdx-1);else if(id==="snext")stepIdx=stepIdx==STEPS.length-1?-1:stepIdx+1;else if(id==="sexit")stepIdx=-1;else return;
+ if(stepIdx>=0){const g=STEPS[stepIdx].g;show[g]=true;chips.querySelector(`[data-g="${g}"]`).setAttribute("aria-pressed","true");select(null);
+  const ws=W.filter(w=>w.g===g),c=new THREE.Vector3();ws.forEach(w=>c.add(w.a(L)).add(w.b(L)));c.divideScalar(ws.length*2);goTo(c.clone().add(new THREE.Vector3(16,14,18)),c)}
+ renderStep();restyle()});
+renderStep();
+
+document.getElementById("lift").addEventListener("input",e=>{L=+e.target.value;rebuild()});
+const spin=document.getElementById("spin");
+
+/* ---------- camera ---------- */
+const CAMS={iso:[[24,20,28],[0,6,1]],top:[[0.01,42,1.5],[0,6,1.5]],front:[[0,9,36],[0,6,4]],right:[[34,9,3],[0,6,3]],back:[[6,16,-30],[0,7,-4]]};
+let fly=null;
+function goTo(p,t){fly={p0:cam.position.clone(),t0:ctl.target.clone(),p1:p,t1:t,k:0}}
+document.querySelector(".cams").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const c=CAMS[b.dataset.cam];goTo(new THREE.Vector3(...c[0]),new THREE.Vector3(...c[1]))});
+cam.position.set(...CAMS.iso[0]);
+
+/* ---------- picking ---------- */
+const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();let down=null;
+cv.addEventListener("pointerdown",e=>{down=[e.clientX,e.clientY];fly=null});
+cv.addEventListener("pointerup",e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;
+ const r=cv.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(ndc,cam);
+ const hits=ray.intersectObjects(W.filter(w=>w.mesh.visible).map(w=>w.mesh));
+ const w=hits.length?hits[0].object.userData.w:null;select(w&&w!==sel?w:null)});
+
+/* ---------- loop ---------- */
+const size=()=>{const w=view.clientWidth,h=view.clientHeight;ren.setSize(w,h,false);cam.aspect=w/h;cam.fov=w/h<1?58:38;cam.updateProjectionMatrix()};
+const ro=new ResizeObserver(size);ro.observe(view);size();
+const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+function tick(){
+ if(fly){fly.k=Math.min(1,fly.k+(reduce?1:0.06));const s=fly.k*fly.k*(3-2*fly.k);cam.position.lerpVectors(fly.p0,fly.p1,s);ctl.target.lerpVectors(fly.t0,fly.t1,s);if(fly.k>=1)fly=null}
+ ctl.autoRotate=spin.checked&&!reduce;ctl.autoRotateSpeed=0.8;ctl.update();ren.render(scene,cam);
+ const on=showLabels.checked;PARTS.forEach(p=>{if(on)place(p.d,p.f(L));else p.d.style.display="none"});
+ if(sel){pinA.textContent=sel.la;pinB.textContent=sel.lb;place(pinA,sel.a(L).clone().add(new THREE.Vector3(0,0.5,0)));place(pinB,sel.b(L).clone().add(new THREE.Vector3(0,0.5,0)))}
+ else pinA.style.display=pinB.style.display="none";
+ requestAnimationFrame(tick)}
+restyle();loading.remove();tick();
+
+addEventListener("claude:export",e=>e.detail.setRows("#wl li",W.map(w=>({ID:w.id,Group:GROUPS.find(g=>g.k===w.g).n,From:w.from,To:w.to,Carries:w.what,Note:w.note,Reconnected:done[w.id]?"yes":"no"}))));
+}
+</script>
+</body>
+</html>
