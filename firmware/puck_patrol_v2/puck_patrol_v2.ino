@@ -383,6 +383,8 @@ void startRun() {
   digitalWrite(Pins::STATUS_LED, LOW);
   sonarWorks = checkSonar();
   Log.println(sonarWorks ? ">>> RUN: right sonar OK" : ">>> RUN: RIGHT SONAR NOT ANSWERING, line following only");
+  delay(150);                      // Let the log line reach the laptop before the motors start
+  for (int pwm = 110; pwm < Tune::BASE_PWM; pwm += 10) { setMotors(pwm, pwm); delay(20); }  // Soft start
   goalMuteUntil = millis() + Tune::GOAL_MUTE_MS;
   sonarMuteUntil = millis() + 500;
 }
@@ -443,6 +445,21 @@ void logStatus() {
 // ============================================================================
 //  8. Wi-Fi, commands and entry points
 // ============================================================================
+// Tells a power problem (BROWNOUT) apart from a program crash.
+const char* restartReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "power on";
+    case ESP_RST_EXT:      return "reset button";
+    case ESP_RST_SW:       return "new code or software restart";
+    case ESP_RST_BROWNOUT: return "BROWNOUT: battery voltage dropped";
+    case ESP_RST_PANIC:    return "CRASH in the program";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "WATCHDOG: program got stuck";
+    default:               return "unknown";
+  }
+}
+
 void setupWiFi() {
   Log.print("Connecting to Wi-Fi "); Log.println(WIFI_SSID);
   WiFi.mode(WIFI_STA);
@@ -474,6 +491,7 @@ void readCommands() {
       logClient = logServer.accept();
       logClient.setNoDelay(true);
       Log.println("\n=== Connected: r = run, s = stop ===");
+      Log.print("Last restart: "); Log.println(restartReason());
     }
     while (logClient && logClient.available()) { char c = logClient.read(); if (c > ' ') cmd = c; }
   }
