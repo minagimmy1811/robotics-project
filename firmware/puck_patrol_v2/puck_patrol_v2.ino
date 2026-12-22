@@ -58,8 +58,9 @@ namespace Tune {
   constexpr int DRIVE_PWM = 205;
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
+  constexpr float CROSS_CM = 3.0f;  // Drive over the new line before curving onto it
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
-  constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed on and off for a wide, gentle turn
+  constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
   // Puck detection (distance thresholds in cm)
@@ -272,9 +273,9 @@ bool moveFor(int left, int right, unsigned long ms) {
   return ok;
 }
 
-// Inner wheel for turns with a puck: half on, half off gives about half speed. A sharp turn on
-// one stopped wheel swings the hook sideways and the puck slides out.
-int gentleInner() { return (millis() / 40) % 2 ? Tune::ARC_INNER_PWM : 0; }
+// Inner wheel for turns with a puck: short pulses, on for a quarter of the time. Fully stopped
+// swings the hook too sharply; running half the time makes the curve so wide the car leaves the paper.
+int gentleInner() { return (millis() / 30) % 4 == 0 ? Tune::ARC_INNER_PWM : 0; }
 
 bool backCm(float cm) { return moveFor(-Tune::REVERSE_PWM, -Tune::REVERSE_PWM, cm / Speed::REV_CM_S * 1000); }
 
@@ -319,9 +320,10 @@ void followLine(const Line& l) {
   if (state == State::DELIVER) inner = max(inner, gentleInner());
 
   // Line lost for a while: more power, and a growing spiral until it is found again.
-  if (lostSince != 0 && millis() - lostSince > 700) {
+  unsigned long patience = state == State::DELIVER ? 2500 : 700;
+  if (lostSince != 0 && millis() - lostSince > patience) {
     outer = 250;
-    inner = min(200, 130 + (int)(millis() - lostSince - 700) / 40);
+    inner = min(200, 130 + (int)(millis() - lostSince - patience) / 40);
   }
   if (out > 0) setMotors(outer, inner);
   else         setMotors(inner, outer);
@@ -353,13 +355,14 @@ void rejoinLine(float puckCm) {
   Log.print(">>> Extra right turn: "); Log.print(corrections * (int)Tune::LOOP_MS); Log.println("ms");
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
 
-  // Curve right as soon as the sensors reach the line. They pass over it and come back to it
-  // from the outside as the car lines up.
+  // Go a little over the line, then curve right. The sensors come back to the line from the
+  // outside as the car lines up. If that takes too long, turn as tightly as possible.
+  if (!waitMs(Tune::CROSS_CM / Speed::FWD_CM_S * 1000)) return;
   t0 = millis();
   int white = 0;
   Line l = readLine();
   while (millis() - t0 < 3500) {
-    setMotors(Tune::ARC_PWM, gentleInner());
+    setMotors(Tune::ARC_PWM, millis() - t0 < 1200 ? gentleInner() : 0);
     if (!waitMs(Tune::LOOP_MS)) return;
     l = readLine();
     if (white < 10) white = l.any() ? 0 : white + 1;
