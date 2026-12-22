@@ -65,8 +65,9 @@ namespace Tune {
   // Puck detection (distance thresholds in cm)
   constexpr int PUCK_MIN_CM = 2;
   constexpr int PUCK_MAX_CM = 14;
-  constexpr int HITS_MOVING = 3;    // Readings in a row while driving
-  constexpr int HITS_STOPPED = 3;   // Good readings needed out of 5 with the motors off
+  constexpr int HITS_MOVING = 3;    // Matching readings needed while driving
+  constexpr int QUIET_MS = 6;       // Motors off before each ping
+  constexpr int HITS_STOPPED = 3;   // Good readings needed out of 8 with the motors off
   constexpr int SAME_PUCK_CM = 5;   // Readings in a row must agree this closely
 
   // Goal
@@ -116,7 +117,6 @@ float pidError = 0, pidIntegral = 0;
 unsigned long goalMuteUntil = 0, sonarMuteUntil = 0;
 unsigned long onBarUntil = 0;
 unsigned long lostSince = 0, lastPingMs = 0, lastLogMs = 0;
-bool pingActive = false;
 
 volatile unsigned long trigUs = 0, riseUs = 0, pulseUs = 0;
 volatile bool echoReady = false;
@@ -158,21 +158,25 @@ int echoToCm() { return echoReady ? (int)(pulseUs * 0.01715f) : -1; }
 
 bool isPuck(int cm) { return cm >= Tune::PUCK_MIN_CM && cm <= Tune::PUCK_MAX_CM; }
 
-// While driving: returns the distance once enough readings in a row agree, otherwise -1.
+// While driving: returns the distance once enough readings agree, otherwise -1.
+// The motors are switched off for about 10 ms around each ping. The car keeps rolling, but the
+// electrical noise stops and the supply voltage recovers, so the sonar can hear the echo.
 int detectPuckMoving() {
   unsigned long now = millis();
   if (now - lastPingMs < Tune::PING_MS || digitalRead(Pins::ECHO_RIGHT) == HIGH) return -1;
-
-  if (pingActive) {
-    sonarCm = echoToCm();
-    bool same = puckHits == 0 || abs(sonarCm - lastPuckCm) <= Tune::SAME_PUCK_CM;
-    if (isPuck(sonarCm) && same && now > sonarMuteUntil) puckHits++;
-    else puckHits = 0;
-    lastPuckCm = sonarCm;
-  }
-  sendPing();
-  pingActive = true;
   lastPingMs = now;
+
+  int left = leftPwm, right = rightPwm;
+  setMotors(0, 0);
+  delay(Tune::QUIET_MS);
+  sendPing();
+  for (int i = 0; i < 60 && !echoReady; i++) delayMicroseconds(50);  // 3 ms, enough for about 40 cm
+  setMotors(left, right);
+
+  sonarCm = echoToCm();
+  bool same = puckHits == 0 || abs(sonarCm - lastPuckCm) <= Tune::SAME_PUCK_CM;
+  if (isPuck(sonarCm) && same && now > sonarMuteUntil) { puckHits++; lastPuckCm = sonarCm; }
+  else if (puckHits > 0) puckHits--;                          // One missed echo does not lose the puck
   if (puckHits < Tune::HITS_MOVING) return -1;
   puckHits = 0;
   return lastPuckCm;
@@ -180,15 +184,14 @@ int detectPuckMoving() {
 
 // With the motors off there is no noise, so these readings can be trusted.
 int measurePuckStopped() {
-  int good[5], count = 0;
-  for (int i = 0; i < 5; i++) {
+  int good[8], count = 0;
+  for (int i = 0; i < 8; i++) {
     delay(55);
     sendPing();
     delay(10);
     int cm = echoToCm();
     if (isPuck(cm)) good[count++] = cm;
   }
-  pingActive = false;
   if (count < Tune::HITS_STOPPED) return -1;
   for (int i = 1; i < count; i++)  // Sort and use the middle value
     for (int j = i; j > 0 && good[j] < good[j - 1]; j--) { int t = good[j]; good[j] = good[j - 1]; good[j - 1] = t; }
@@ -439,7 +442,7 @@ void leaveGoal() {
 void startRun() {
   state = State::SEARCH;
   onBarUntil = 0;
-  pucksDelivered = 0; puckThisLap = false; puckHits = 0; goalTicks = 0; pingActive = false;
+  pucksDelivered = 0; puckThisLap = false; puckHits = 0; goalTicks = 0;
   lineSide = 1;
   resetPid();
   digitalWrite(Pins::STATUS_LED, LOW);
