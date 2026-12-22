@@ -528,16 +528,8 @@ const char* restartReason() {
   }
 }
 
-void setupWiFi() {
-  Log.print("Connecting to Wi-Fi "); Log.println(WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.setTxPower(WIFI_POWER_15dBm);  // Lower power, so the power bank voltage does not drop
-  WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(100);
-  if (WiFi.status() != WL_CONNECTED) { Log.println("Wi-Fi failed. USB commands still work."); return; }
-
+// Starts the log window and wireless updates. Also called later if the Wi-Fi joins slowly.
+void startWiFiServices() {
   wifiReady = true;
   logServer.begin();
   ArduinoOTA.setHostname(WIFI_HOSTNAME);
@@ -546,12 +538,25 @@ void setupWiFi() {
   Log.print("Wi-Fi ready: puck-bot.local  (or nc "); Log.print(WiFi.localIP()); Log.println(" 23)");
 }
 
+void setupWiFi() {
+  Log.print("Connecting to Wi-Fi "); Log.println(WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_15dBm);  // Lower power, so the power bank voltage does not drop
+  WiFi.setSleep(false);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(100);
+  if (WiFi.status() == WL_CONNECTED) startWiFiServices();
+  else Log.println("Wi-Fi is slow, still trying. USB commands work.");
+}
+
 void readCommands() {
   static unsigned long lastMs = 0;
   if (millis() - lastMs < 20) return;
   lastMs = millis();
 
   char cmd = 0;
+  if (!wifiReady && stopped && WiFi.status() == WL_CONNECTED) startWiFiServices();
   if (wifiReady) {
     if (stopped) ArduinoOTA.handle();  // New code is accepted only while the car is stopped
     if (logServer.hasClient()) {
