@@ -59,6 +59,9 @@ namespace Tune {
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
   constexpr float CROSS_CM = 3.0f;  // Drive over the new line before curving onto it
+  constexpr int NUDGE_MS = 200;     // Right nudge after catching the puck
+  constexpr int CURVE_MS = 400;     // Gentle curve onto the line before spinning on the spot
+  constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
@@ -344,7 +347,9 @@ void rejoinLine(float puckCm) {
     bool black = readLine().any();
     if (millis() - t0 > puckMs) {
       if (black) break;                                       // This is the line on the other side
-      setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+      // The puck is in the hook: nudge right for a moment, so the car meets the line at an angle.
+      bool nudge = millis() - t0 < puckMs + Tune::NUDGE_MS;
+      setMotors(Tune::DRIVE_PWM, nudge ? gentleInner() : Tune::DRIVE_PWM);
     } else if (black) {                                       // Still the old line: not turned enough
       setMotors(Tune::TURN_PWM, 0);
       corrections++;
@@ -356,13 +361,15 @@ void rejoinLine(float puckCm) {
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
 
   // Go a little over the line, then curve right. The sensors come back to the line from the
-  // outside as the car lines up. If that takes too long, turn as tightly as possible.
+  // outside as the car lines up. One wheel can get stuck at the edge of the paper, so after a
+  // while both wheels turn the car on the spot.
   if (!waitMs(Tune::CROSS_CM / Speed::FWD_CM_S * 1000)) return;
   t0 = millis();
   int white = 0;
   Line l = readLine();
-  while (millis() - t0 < 3500) {
-    setMotors(Tune::ARC_PWM, millis() - t0 < 1200 ? gentleInner() : 0);
+  while (millis() - t0 < 4000) {
+    if (millis() - t0 < Tune::CURVE_MS) setMotors(Tune::ARC_PWM, gentleInner());
+    else setMotors(Tune::SPIN_PWM, -Tune::SPIN_PWM);
     if (!waitMs(Tune::LOOP_MS)) return;
     l = readLine();
     if (white < 10) white = l.any() ? 0 : white + 1;
