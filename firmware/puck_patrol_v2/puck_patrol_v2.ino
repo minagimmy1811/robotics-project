@@ -320,10 +320,9 @@ void followLine(const Line& l) {
   int inner = max(0, (int)(Tune::BASE_PWM - fabsf(out)));
   int outer = min(Tune::MAX_PWM, (int)(Tune::BASE_PWM + fabsf(out) * 0.3f));
   if (inner < 110) inner = 0;                                 // Too weak to turn the wheel anyway
-  if (state == State::DELIVER) inner = max(inner, gentleInner());
 
   // Line lost for a while: more power, and a growing spiral until it is found again.
-  unsigned long patience = state == State::DELIVER ? 2500 : 700;
+  unsigned long patience = state == State::DELIVER ? 1200 : 700;
   if (lostSince != 0 && millis() - lostSince > patience) {
     outer = 250;
     inner = min(200, 130 + (int)(millis() - lostSince - patience) / 40);
