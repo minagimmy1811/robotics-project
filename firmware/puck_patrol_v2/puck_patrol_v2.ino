@@ -195,6 +195,17 @@ int measurePuckStopped() {
   return good[count / 2];
 }
 
+// While parked: keeps the distance in the log live, so the sensor can be tested by hand.
+// -1 = no echo, -2 = the Echo wire is stuck high.
+void updateSonarParked() {
+  if (millis() - lastPingMs < 150) return;
+  lastPingMs = millis();
+  if (digitalRead(Pins::ECHO_RIGHT) == HIGH) { sonarCm = -2; return; }
+  sendPing();
+  delay(25);
+  sonarCm = echoToCm();
+}
+
 // A working HC-SR04 always answers a ping, even with nothing in front of it.
 bool checkSonar() {
   int answers = 0;
@@ -583,6 +594,7 @@ void loop() {
 
   if (stopped) {
     if (leftPwm != 0 || rightPwm != 0) setMotors(0, 0);
+    updateSonarParked();
     if (state != State::DONE) digitalWrite(Pins::STATUS_LED, (millis() / 400) & 1);
   } else {
     missionTick();
