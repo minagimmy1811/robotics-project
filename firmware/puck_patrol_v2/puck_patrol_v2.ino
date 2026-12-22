@@ -1,0 +1,523 @@
+// ESP32 SONAR PUCK PATROL v2 (clockwise track, 3 IR sensors, 1 right-side HC-SR04)
+//
+// 1. FOLLOW : PID keeps the middle IR sensor on the edge of the black tape.
+// 2. DETECT : the right sonar sees a puck several times in a row, then the car stops
+//             and checks again with the motors off (motor noise looks like a puck).
+// 3. COLLECT: back up, turn towards the puck, push it across to the line, rejoin.
+// 4. DELIVER: follow the line with gentle turns so the puck stays in the hook.
+// 5. FINISH : stop at the goal after a lap in which no new puck was found.
+//
+// Commands (Wi-Fi log window or Serial Monitor at 115200): r = run, s = stop.
+
+#include <WiFi.h>
+#include <ArduinoOTA.h>
+#include "wifi_secret.h"  // WIFI_SSID and WIFI_PASSWORD
+
+enum class Mode { LINE_ONLY, FULL_MISSION };
+constexpr Mode ACTIVE_MODE = Mode::FULL_MISSION;
+constexpr const char* WIFI_HOSTNAME = "puck-bot";
+
+// ============================================================================
+//  1. Pins, car measurements and tuning values
+// ============================================================================
+namespace Pins {
+  constexpr int ENA = 14, IN1 = 27, IN2 = 26;                 // Left motor
+  constexpr int IN3 = 25, IN4 = 33, ENB = 32;                 // Right motor
+  constexpr int IR_LEFT = 13, IR_CENTER = 35, IR_RIGHT = 34;  // Black = HIGH
+  constexpr int TRIG_RIGHT = 22, ECHO_RIGHT = 23;
+  constexpr int STATUS_LED = 2;
+}
+
+// Distances in cm, measured from the middle of the back axle.
+namespace Car {
+  constexpr float SONAR_X = 6.0f;        // Right sonar: to the right of the centre line
+  constexpr float SONAR_Y = 10.0f;       // Right sonar: in front of the axle
+  constexpr float PUCK_RADIUS = 3.2f;    // Cup radius at sonar height
+  constexpr float PUCK_IN_HOOK = 24.0f;  // Axle to the puck centre when it sits in the hook
+  constexpr float HOOK_CLEAR = 34.0f;    // Puck must be this far away before turning
+}
+
+namespace Speed {  // Measured on the floor
+  constexpr float FWD_CM_S = 23.0f;   // At DRIVE_PWM
+  constexpr float REV_CM_S = 21.0f;   // At REVERSE_PWM
+  constexpr float TURN_DEG_S = 210.0f;  // At TURN_PWM, both wheels turning
+  constexpr float PIVOT_DEG_S = 105.0f; // At TURN_PWM, one wheel turning
+}
+
+namespace Tune {
+  // PID line following (error in cm, output in PWM)
+  constexpr float KP = 40.0f;
+  constexpr float KI = 25.0f;
+  constexpr float KD = 0.5f;
+  constexpr int BASE_PWM = 190;
+  constexpr int MAX_PWM = 225;
+
+  // Fixed moves
+  constexpr int DRIVE_PWM = 205;
+  constexpr int REVERSE_PWM = 215;
+  constexpr int TURN_PWM = 215;
+  constexpr int ARC_OUT = 215, ARC_IN = 150;  // Gentle right turn that keeps the puck
+
+  // Puck detection (distance thresholds in cm)
+  constexpr int PUCK_MIN_CM = 2;
+  constexpr int PUCK_MAX_CM = 14;
+  constexpr int HITS_MOVING = 3;    // Readings in a row while driving
+  constexpr int HITS_STOPPED = 3;   // Good readings needed out of 5 with the motors off
+  constexpr int SAME_PUCK_CM = 5;   // Readings in a row must agree this closely
+
+  // Goal
+  constexpr int GOAL_TICKS = 4;                 // 20 ms of all-black
+  constexpr unsigned long GOAL_MUTE_MS = 3500;  // Ignore the bar we have just left
+  constexpr float DROP_DEG = 30.0f;             // Swing left to put the puck beside the line
+  constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
+
+  constexpr float CROSS_CM = 5.0f;              // Drive over the line before turning onto it
+  constexpr unsigned long LOOP_MS = 5;
+  constexpr unsigned long PING_MS = 50;
+  constexpr unsigned long LOG_MS = 200;
+}
+
+// ============================================================================
+//  2. Types and state
+// ============================================================================
+struct Line {
+  bool left, center, right;
+  bool any() const { return left || center || right; }
+  bool all() const { return left && center && right; }
+};
+
+enum class State { SEARCH, DELIVER, DONE };
+
+struct LogPrint : public Print {  // Prints to USB and to the Wi-Fi window
+  char buf[160];
+  size_t len = 0;
+  size_t write(uint8_t b) override;
+};
+
+WiFiServer logServer(23);
+WiFiClient logClient;
+LogPrint Log;
+
+State state = State::SEARCH;
+bool stopped = true;           // Always wait for 'r'
+bool startRequested = false;
+bool sonarWorks = false;
+bool puckThisLap = false;
+bool wifiReady = false;
+int pucksDelivered = 0;
+int leftPwm = 0, rightPwm = 0;
+int lineSide = 1;              // Side of the middle sensor where the line is: +1 right, -1 left
+int goalTicks = 0;
+int puckHits = 0, lastPuckCm = 0, sonarCm = -1;
+float pidError = 0, pidIntegral = 0;
+unsigned long goalMuteUntil = 0, sonarMuteUntil = 0;
+unsigned long lostSince = 0, lastPingMs = 0, lastLogMs = 0;
+bool pingActive = false;
+
+volatile unsigned long trigUs = 0, riseUs = 0, pulseUs = 0;
+volatile bool echoReady = false;
+
+size_t LogPrint::write(uint8_t b) {
+  Serial.write(b);
+  buf[len++] = (char)b;
+  if (b == '\n' || len >= sizeof(buf)) {
+    if (logClient && logClient.connected()) logClient.write((const uint8_t*)buf, len);
+    len = 0;
+  }
+  return 1;
+}
+
+// ============================================================================
+//  3. Sensors
+// ============================================================================
+Line readLine() {
+  return { digitalRead(Pins::IR_LEFT) == HIGH, digitalRead(Pins::IR_CENTER) == HIGH, digitalRead(Pins::IR_RIGHT) == HIGH };
+}
+
+// Keeps the first real pulse after each ping. Short spikes and late pulses are noise.
+void IRAM_ATTR onEcho() {
+  unsigned long now = micros();
+  if (digitalRead(Pins::ECHO_RIGHT) == HIGH) {
+    riseUs = now;
+  } else if (riseUs != 0) {
+    if (!echoReady && now - riseUs >= 100 && riseUs - trigUs < 1500) { pulseUs = now - riseUs; echoReady = true; }
+    riseUs = 0;
+  }
+}
+
+void sendPing() {
+  digitalWrite(Pins::TRIG_RIGHT, HIGH); delayMicroseconds(10); digitalWrite(Pins::TRIG_RIGHT, LOW);
+  noInterrupts(); trigUs = micros(); riseUs = 0; echoReady = false; interrupts();
+}
+
+int echoToCm() { return echoReady ? (int)(pulseUs * 0.01715f) : -1; }
+
+bool isPuck(int cm) { return cm >= Tune::PUCK_MIN_CM && cm <= Tune::PUCK_MAX_CM; }
+
+// While driving: returns the distance once enough readings in a row agree, otherwise -1.
+int detectPuckMoving() {
+  unsigned long now = millis();
+  if (now - lastPingMs < Tune::PING_MS || digitalRead(Pins::ECHO_RIGHT) == HIGH) return -1;
+
+  if (pingActive) {
+    sonarCm = echoToCm();
+    bool same = puckHits == 0 || abs(sonarCm - lastPuckCm) <= Tune::SAME_PUCK_CM;
+    if (isPuck(sonarCm) && same && now > sonarMuteUntil) puckHits++;
+    else puckHits = 0;
+    lastPuckCm = sonarCm;
+  }
+  sendPing();
+  pingActive = true;
+  lastPingMs = now;
+  if (puckHits < Tune::HITS_MOVING) return -1;
+  puckHits = 0;
+  return lastPuckCm;
+}
+
+// With the motors off there is no noise, so these readings can be trusted.
+int measurePuckStopped() {
+  int good[5], count = 0;
+  for (int i = 0; i < 5; i++) {
+    delay(55);
+    sendPing();
+    delay(10);
+    int cm = echoToCm();
+    if (isPuck(cm)) good[count++] = cm;
+  }
+  pingActive = false;
+  if (count < Tune::HITS_STOPPED) return -1;
+  for (int i = 1; i < count; i++)  // Sort and use the middle value
+    for (int j = i; j > 0 && good[j] < good[j - 1]; j--) { int t = good[j]; good[j] = good[j - 1]; good[j - 1] = t; }
+  return good[count / 2];
+}
+
+// A working HC-SR04 always answers a ping, even with nothing in front of it.
+bool checkSonar() {
+  int answers = 0;
+  for (int i = 0; i < 5; i++) {
+    sendPing();
+    delay(5);
+    unsigned long t0 = millis();
+    while (!echoReady && riseUs != 0 && millis() - t0 < 250) delay(1);
+    if (echoReady) answers++;
+    delay(40);
+  }
+  return answers >= 3;
+}
+
+bool goalReached(const Line& l) {
+  if (millis() < goalMuteUntil || !l.all()) { goalTicks = 0; return false; }
+  return ++goalTicks >= Tune::GOAL_TICKS;
+}
+
+// ============================================================================
+//  4. Motors
+// ============================================================================
+void driveMotor(int inA, int inB, int en, int pwm) {
+  digitalWrite(inA, pwm > 0 ? HIGH : LOW);
+  digitalWrite(inB, pwm < 0 ? HIGH : LOW);
+  analogWrite(en, abs(pwm));
+}
+
+void setMotors(int left, int right) {
+  leftPwm = constrain(left, -255, 255);
+  rightPwm = constrain(right, -255, 255);
+  driveMotor(Pins::IN1, Pins::IN2, Pins::ENA, leftPwm);
+  driveMotor(Pins::IN3, Pins::IN4, Pins::ENB, rightPwm);
+}
+
+void brake() {
+  digitalWrite(Pins::IN1, HIGH); digitalWrite(Pins::IN2, HIGH); analogWrite(Pins::ENA, 255);
+  digitalWrite(Pins::IN3, HIGH); digitalWrite(Pins::IN4, HIGH); analogWrite(Pins::ENB, 255);
+  delay(75);
+  setMotors(0, 0);
+  delay(45);
+}
+
+// Waits while still listening for 's'. Returns false if the car was stopped.
+bool waitMs(unsigned long ms) {
+  unsigned long t0 = millis();
+  do {
+    readCommands();
+    if (stopped) { setMotors(0, 0); return false; }
+    delay(2);
+  } while (millis() - t0 < ms);
+  return true;
+}
+
+// Fixed move with a soft start, so the power bank voltage does not drop.
+bool moveFor(int left, int right, unsigned long ms) {
+  setMotors(left * 3 / 4, right * 3 / 4);
+  delay(30);
+  setMotors(left, right);
+  bool ok = waitMs(ms);
+  brake();
+  return ok;
+}
+
+bool forwardCm(float cm) { return moveFor(Tune::DRIVE_PWM, Tune::DRIVE_PWM, cm / Speed::FWD_CM_S * 1000); }
+bool backCm(float cm)    { return moveFor(-Tune::REVERSE_PWM, -Tune::REVERSE_PWM, cm / Speed::REV_CM_S * 1000); }
+
+// Positive = right (clockwise).
+bool turnDeg(float deg) {
+  int p = deg > 0 ? Tune::TURN_PWM : -Tune::TURN_PWM;
+  return moveFor(p, -p, fabsf(deg) / Speed::TURN_DEG_S * 1000);
+}
+
+// ============================================================================
+//  5. PID line following
+// ============================================================================
+void resetPid() { pidError = 0; pidIntegral = 0; lostSince = 0; }
+
+// How far the line is from where we want it, in cm. Positive = steer right.
+// The tape (2 cm) is narrower than the gaps between the sensors (4 and 3.5 cm), so the
+// middle sensor follows the EDGE of the tape: on black steer slightly away, on white steer back.
+float lineError(const Line& l) {
+  if (l.any()) lostSince = 0;
+  if (l.all()) return 0;                                      // Goal bar: straight on
+  if (l.right) { lineSide = 1;  return l.center ? 2.0f : 3.5f; }
+  if (l.left)  { lineSide = -1; return l.center ? -2.0f : -4.0f; }
+  if (l.center) return -0.8f * lineSide;
+
+  // No sensor sees the line: it is in the gap on lineSide. Steer harder the longer it is lost.
+  if (lostSince == 0) lostSince = millis();
+  float lostSec = (millis() - lostSince) / 1000.0f;
+  return lineSide * min(1.0f + 8.0f * lostSec, 4.0f);
+}
+
+void followLine(const Line& l) {
+  constexpr float DT = Tune::LOOP_MS / 1000.0f;
+  float previous = pidError;
+  pidError += 0.3f * (lineError(l) - pidError);               // Smooth the on/off sensor steps
+  pidIntegral = constrain(pidIntegral + pidError * DT, -1.5f, 1.5f);
+  float derivative = (pidError - previous) / DT;
+  float out = Tune::KP * pidError + Tune::KI * pidIntegral + Tune::KD * derivative;
+
+  // The inner wheel slows down (never backwards, or the puck slips out); the outer speeds up a little.
+  int inner = max(0, (int)(Tune::BASE_PWM - fabsf(out)));
+  int outer = min(Tune::MAX_PWM, (int)(Tune::BASE_PWM + fabsf(out) * 0.3f));
+  if (inner < 110) inner = 0;                                 // Too weak to turn the wheel anyway
+
+  // Line lost for over a second: drive a growing spiral until it is found again.
+  if (lostSince != 0 && millis() - lostSince > 1000) {
+    inner = min(180, 110 + (int)(millis() - lostSince - 1000) / 40);
+  }
+  if (out > 0) setMotors(outer, inner);
+  else         setMotors(inner, outer);
+}
+
+// ============================================================================
+//  6. Collect and deliver
+// ============================================================================
+// Drives straight until the line is under the car, crosses it and turns right onto it.
+void rejoinLine() {
+  Log.println(">>> Pushing the puck back to the line");
+  setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+  int white = 0;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 5000) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    Line l = readLine();
+    if (white < 10) white = l.any() ? 0 : white + 1;          // First get off the old line
+    else if (l.any()) break;
+  }
+  if (!waitMs(Tune::CROSS_CM / Speed::FWD_CM_S * 1000)) return;
+
+  setMotors(Tune::ARC_OUT, Tune::ARC_IN);
+  t0 = millis();
+  while (millis() - t0 < 3000) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    Line l = readLine();
+    if (millis() - t0 > 100 && (l.center || l.right) && !l.all()) break;
+  }
+  lineSide = 1;
+  resetPid();
+  goalMuteUntil = millis() + 400;                             // Get straight on the line first
+}
+
+bool collectPuck(int cm) {
+  float x = Car::SONAR_X + cm + Car::PUCK_RADIUS;             // Puck position from the axle
+  float y = Car::SONAR_Y;
+  float yNeeded = x < Car::HOOK_CLEAR ? sqrtf(Car::HOOK_CLEAR * Car::HOOK_CLEAR - x * x) : y;
+  float back = max(0.0f, yNeeded - y);
+  float angle = atan2f(x, y + back) * 180.0f / PI;
+
+  Log.print(">>> PUCK at "); Log.print(cm); Log.print("cm: back "); Log.print(back, 0);
+  Log.print("cm, turn "); Log.print(angle, 0); Log.println("deg");
+
+  if (back > 1 && !backCm(back)) return false;
+  if (!turnDeg(angle)) return false;
+  rejoinLine();
+  return !stopped;
+}
+
+// Swings left, leaves the puck beside the goal, backs out and finds the line again.
+void dropPuck() {
+  Log.println(">>> Dropping at the goal");
+  if (!moveFor(0, Tune::TURN_PWM, Tune::DROP_DEG / Speed::PIVOT_DEG_S * 1000)) return;
+  if (!backCm(Tune::DROP_BACK_CM)) return;
+}
+
+void leaveGoal() {
+  setMotors(Tune::TURN_PWM, -Tune::TURN_PWM);
+  unsigned long t0 = millis();
+  while (millis() - t0 < 350) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    if (millis() - t0 > 60 && readLine().center) break;
+  }
+  brake();
+  lineSide = 1;
+  resetPid();
+  goalMuteUntil = millis() + Tune::GOAL_MUTE_MS;
+  sonarMuteUntil = millis() + 800;
+}
+
+// ============================================================================
+//  7. Mission
+// ============================================================================
+void startRun() {
+  state = State::SEARCH;
+  pucksDelivered = 0; puckThisLap = false; puckHits = 0; goalTicks = 0; pingActive = false;
+  lineSide = 1;
+  resetPid();
+  digitalWrite(Pins::STATUS_LED, LOW);
+  sonarWorks = checkSonar();
+  Log.println(sonarWorks ? ">>> RUN: right sonar OK" : ">>> RUN: RIGHT SONAR NOT ANSWERING, line following only");
+  goalMuteUntil = millis() + Tune::GOAL_MUTE_MS;
+  sonarMuteUntil = millis() + 500;
+}
+
+void finish() {
+  setMotors(0, 0);
+  state = State::DONE;
+  stopped = true;
+  digitalWrite(Pins::STATUS_LED, HIGH);
+  Log.print(">>> FINISHED. Side pucks delivered: "); Log.println(pucksDelivered);
+}
+
+void missionTick() {
+  Line l = readLine();
+
+  if (goalReached(l)) {
+    goalTicks = 0;
+    brake();
+    if (ACTIVE_MODE == Mode::LINE_ONLY) { finish(); return; }
+    if (state == State::DELIVER) pucksDelivered++;
+    dropPuck();                      // Also frees any puck that was pushed along the line
+    if (stopped) return;
+    if (!puckThisLap) { finish(); return; }
+    puckThisLap = false;
+    state = State::SEARCH;
+    leaveGoal();
+    return;
+  }
+
+  followLine(l);
+
+  if (ACTIVE_MODE == Mode::FULL_MISSION && sonarWorks && state == State::SEARCH && detectPuckMoving() > 0) {
+    brake();
+    int cm = measurePuckStopped();
+    if (cm < 0) {
+      Log.println(">>> False alarm (motor noise)");
+      sonarMuteUntil = millis() + 700;
+    } else {
+      puckThisLap = true;
+      if (collectPuck(cm)) state = State::DELIVER;
+    }
+    resetPid();
+  }
+}
+
+void logStatus() {
+  if (millis() - lastLogMs < Tune::LOG_MS) return;
+  lastLogMs = millis();
+  Line l = readLine();
+  Log.print("["); Log.print(millis() / 1000.0f, 1); Log.print("s] ");
+  Log.print(stopped ? "STOP" : state == State::SEARCH ? "SRCH" : "DLVR");
+  Log.print(" | IR:"); Log.print((int)l.left); Log.print((int)l.center); Log.print((int)l.right);
+  Log.print(" | R:"); Log.print(sonarCm); Log.print("cm | E:"); Log.print(pidError, 1);
+  Log.print(" | M:"); Log.print(leftPwm); Log.print("/"); Log.print(rightPwm);
+  Log.print(" | Deliv:"); Log.println(pucksDelivered);
+}
+
+// ============================================================================
+//  8. Wi-Fi, commands and entry points
+// ============================================================================
+void setupWiFi() {
+  Log.print("Connecting to Wi-Fi "); Log.println(WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_15dBm);  // Lower power, so the power bank voltage does not drop
+  WiFi.setSleep(false);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(100);
+  if (WiFi.status() != WL_CONNECTED) { Log.println("Wi-Fi failed. USB commands still work."); return; }
+
+  wifiReady = true;
+  logServer.begin();
+  ArduinoOTA.setHostname(WIFI_HOSTNAME);
+  ArduinoOTA.onStart([]() { stopped = true; setMotors(0, 0); });
+  ArduinoOTA.begin();
+  Log.print("Wi-Fi ready: puck-bot.local  (or nc "); Log.print(WiFi.localIP()); Log.println(" 23)");
+}
+
+void readCommands() {
+  static unsigned long lastMs = 0;
+  if (millis() - lastMs < 20) return;
+  lastMs = millis();
+
+  char cmd = 0;
+  if (wifiReady) {
+    if (stopped) ArduinoOTA.handle();  // New code is accepted only while the car is stopped
+    if (logServer.hasClient()) {
+      if (logClient) logClient.stop();
+      logClient = logServer.accept();
+      logClient.setNoDelay(true);
+      Log.println("\n=== Connected: r = run, s = stop ===");
+    }
+    while (logClient && logClient.available()) { char c = logClient.read(); if (c > ' ') cmd = c; }
+  }
+  while (Serial.available()) { char c = Serial.read(); if (c > ' ') cmd = c; }
+
+  if (cmd == 's') { stopped = true; startRequested = false; Log.println(">>> STOPPED"); }
+  if (cmd == 'r') { stopped = true; startRequested = true; }
+}
+
+void setup() {
+  Serial.begin(115200);
+  for (int pin : { Pins::ENA, Pins::IN1, Pins::IN2, Pins::IN3, Pins::IN4, Pins::ENB, Pins::STATUS_LED, Pins::TRIG_RIGHT }) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+  }
+  setMotors(0, 0);
+  for (int pin : { Pins::IR_LEFT, Pins::IR_CENTER, Pins::IR_RIGHT, Pins::ECHO_RIGHT }) pinMode(pin, INPUT);
+  attachInterrupt(digitalPinToInterrupt(Pins::ECHO_RIGHT), onEcho, CHANGE);
+  delay(300);
+
+  Log.println("\n=== PUCK PATROL v2 ===");
+  setupWiFi();
+  Log.println(">>> Waiting: send 'r' to run");
+}
+
+void loop() {
+  unsigned long tickStart = millis();
+  readCommands();
+
+  if (startRequested) {
+    startRequested = false;
+    setMotors(0, 0);
+    Log.println(">>> Starting in 2 seconds...");
+    delay(2000);
+    stopped = false;
+    startRun();
+  }
+
+  if (stopped) {
+    if (leftPwm != 0 || rightPwm != 0) setMotors(0, 0);
+    if (state != State::DONE) digitalWrite(Pins::STATUS_LED, (millis() / 400) & 1);
+  } else {
+    missionTick();
+  }
+  logStatus();
+  while (millis() - tickStart < Tune::LOOP_MS) {}
+}
