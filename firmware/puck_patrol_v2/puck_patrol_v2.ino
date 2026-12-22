@@ -46,11 +46,11 @@ namespace Speed {  // Measured on the floor
 
 namespace Tune {
   // PID line following (error in cm, output in PWM)
-  constexpr float KP = 28.0f;
-  constexpr float KI = 15.0f;
+  constexpr float KP = 40.0f;
+  constexpr float KI = 25.0f;
   constexpr float KD = 0.5f;
   constexpr int BASE_PWM = 190;
-  constexpr int MAX_PWM = 215;
+  constexpr int MAX_PWM = 225;
 
   // Fixed moves
   constexpr int START_MS = 80;      // Time the motors need to get the parked car moving
@@ -58,7 +58,7 @@ namespace Tune {
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
   constexpr int ARC_PWM = 205;      // Left wheel only: right turn onto the line, keeps the puck
-  constexpr float ALIGN_CM = 16.0f; // Follow the line this far after backing up, before turning
+  constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
   // Puck detection (distance thresholds in cm)
   constexpr int PUCK_MIN_CM = 2;
@@ -283,7 +283,7 @@ float lineError(const Line& l) {
   // No sensor sees the line: it is in the gap on lineSide. Steer harder the longer it is lost.
   if (lostSince == 0) lostSince = millis();
   float lostSec = (millis() - lostSince) / 1000.0f;
-  return lineSide * min(1.0f + 5.0f * lostSec, 4.0f);
+  return lineSide * min(1.0f + 8.0f * lostSec, 4.0f);
 }
 
 void followLine(const Line& l) {
@@ -310,18 +310,27 @@ void followLine(const Line& l) {
 // ============================================================================
 //  6. Collect and deliver
 // ============================================================================
-// Drives straight until the line is under the car, crosses it and turns right onto it.
-void rejoinLine() {
+// Drives through the puck until the next line is under the car, crosses it and turns right onto it.
+void rejoinLine(float puckCm) {
   Log.println(">>> Driving into the puck");
   setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
-  int white = 0;
   unsigned long t0 = millis();
+  unsigned long puckMs = puckCm / Speed::FWD_CM_S * 1000;     // Time to reach the puck
+  int corrections = 0;
   while (millis() - t0 < 5000) {
     if (!waitMs(Tune::LOOP_MS)) return;
-    Line l = readLine();
-    if (white < 10) white = l.any() ? 0 : white + 1;          // First get off the old line
-    else if (l.any()) break;
+    bool black = readLine().any();
+    if (millis() - t0 > puckMs) {
+      if (black) break;                                       // This is the line on the other side
+      setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+    } else if (black) {                                       // Still the old line: not turned enough
+      setMotors(Tune::TURN_PWM, 0);
+      corrections++;
+    } else {
+      setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+    }
   }
+  Log.print(">>> Extra right turn: "); Log.print(corrections * (int)Tune::LOOP_MS); Log.println("ms");
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
   if (!waitMs(Tune::CROSS_CM / Speed::FWD_CM_S * 1000)) return;
 
@@ -338,19 +347,21 @@ void rejoinLine() {
   goalMuteUntil = millis() + 400;                             // Get straight on the line first
 }
 
-// Reversing leaves the front caster backwards, and it kicks the car sideways when it flips.
-// Following the line forward for a moment straightens the caster and the car, so the turn
-// towards the puck always starts from a known direction.
-bool alignOnLine() {
-  resetPid();
-  lineSide = 1;
-  unsigned long ms = Tune::ALIGN_CM / Speed::FWD_CM_S * 1000 + Tune::START_MS;
+// Turns right on the right wheel. The front wheel drags, so time alone is unreliable: the left
+// IR sensor tells us when the nose has swung TAPE_DEG off the line, and only the rest is timed.
+bool turnRightOffLine(float deg) {
+  setMotors(Tune::TURN_PWM, 0);
   unsigned long t0 = millis();
-  while (millis() - t0 < ms) {
-    followLine(readLine());
-    if (!waitMs(Tune::LOOP_MS)) return false;
+  bool wasWhite = false, seen = false;
+  while (!seen && millis() - t0 < 500) {
+    if (!waitMs(2)) return false;
+    bool black = digitalRead(Pins::IR_LEFT) == HIGH;
+    if (!black) wasWhite = true;
+    seen = black && wasWhite;
   }
-  return true;
+  Log.print(seen ? ">>> Left IR crossed the tape after " : ">>> Left IR missed the tape, waited ");
+  Log.print((int)(millis() - t0)); Log.println("ms");
+  return waitMs(max(0.0f, deg - Tune::TAPE_DEG) / Speed::PIVOT_DEG_S * 1000);
 }
 
 bool collectPuck(int cm) {
@@ -370,11 +381,10 @@ bool collectPuck(int cm) {
   Log.print(">>> PUCK at "); Log.print(cm); Log.print("cm: back "); Log.print(back, 0);
   Log.print("cm, turn "); Log.print(deg, 0); Log.println("deg");
 
-  if (!backCm(back + Tune::ALIGN_CM)) return false;
-  if (!alignOnLine()) return false;
-  setMotors(Tune::TURN_PWM, 0);                               // Turn right while still rolling
-  if (!waitMs(deg / Speed::PIVOT_DEG_S * 1000)) return false;
-  rejoinLine();
+  if (!backCm(back)) return false;
+  if (!turnRightOffLine(deg)) return false;
+  float distance = sqrtf(x * x + (y + back) * (y + back));
+  rejoinLine(max(5.0f, distance - Car::PUCK_IN_HOOK));
   return !stopped;
 }
 
