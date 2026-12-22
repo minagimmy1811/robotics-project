@@ -61,6 +61,8 @@ namespace Tune {
   constexpr float CROSS_CM = 3.0f;  // Drive over the new line before curving onto it
   constexpr int NUDGE_MS = 200;     // Right nudge after catching the puck
   constexpr int CURVE_MS = 400;     // Gentle curve onto the line before spinning on the spot
+  constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
+  constexpr float UNSTICK_CM = 4.0f;  // Back up this far off the edge of the paper, then turn again
   constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
@@ -366,7 +368,13 @@ void rejoinLine(float puckCm) {
   t0 = millis();
   int white = 0;
   Line l = readLine();
-  while (millis() - t0 < 4000) {
+  unsigned long spinStart = t0;
+  while (millis() - t0 < 8000) {
+    if (millis() - spinStart > Tune::STUCK_MS) {              // Normally takes 0.6-1.5 s
+      Log.println(">>> Stuck? Backing up a little");
+      if (!backCm(Tune::UNSTICK_CM)) return;
+      spinStart = millis();
+    }
     if (millis() - t0 < Tune::CURVE_MS) setMotors(Tune::ARC_PWM, gentleInner());
     else setMotors(Tune::SPIN_PWM, -Tune::SPIN_PWM);
     if (!waitMs(Tune::LOOP_MS)) return;
