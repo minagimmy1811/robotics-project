@@ -54,10 +54,11 @@ namespace Tune {
 
   // Fixed moves
   constexpr int START_MS = 80;      // Time the motors need to get the parked car moving
+  constexpr int PIVOT_START_MS = 100;  // Extra time for a turn that starts from standstill
   constexpr int DRIVE_PWM = 205;
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
-  constexpr int ARC_PWM = 205;      // Left wheel only: right turn onto the line, keeps the puck
+  constexpr int ARC_PWM = 245;      // Left wheel only: right turn onto the line, keeps the puck
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
   // Puck detection (distance thresholds in cm)
@@ -73,7 +74,7 @@ namespace Tune {
   constexpr float DROP_DEG = 20.0f;             // Swing left to put the puck beside the line
   constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
 
-  constexpr float CROSS_CM = 9.0f;              // Drive over the line before turning onto it
+  constexpr float CROSS_CM = 6.0f;              // Drive over the line before turning onto it
   constexpr unsigned long LOOP_MS = 5;
   constexpr unsigned long PING_MS = 50;
   constexpr unsigned long LOG_MS = 200;
@@ -299,9 +300,10 @@ void followLine(const Line& l) {
   int outer = min(Tune::MAX_PWM, (int)(Tune::BASE_PWM + fabsf(out) * 0.3f));
   if (inner < 110) inner = 0;                                 // Too weak to turn the wheel anyway
 
-  // Line lost for over a second: drive a growing spiral until it is found again.
-  if (lostSince != 0 && millis() - lostSince > 1000) {
-    inner = min(180, 110 + (int)(millis() - lostSince - 1000) / 40);
+  // Line lost for a while: more power, and a growing spiral until it is found again.
+  if (lostSince != 0 && millis() - lostSince > 700) {
+    outer = 250;
+    inner = min(200, 130 + (int)(millis() - lostSince - 700) / 40);
   }
   if (out > 0) setMotors(outer, inner);
   else         setMotors(inner, outer);
@@ -349,11 +351,13 @@ void rejoinLine(float puckCm) {
 
 // Turns right on the right wheel. The front wheel drags, so time alone is unreliable: the left
 // IR sensor tells us when the nose has swung TAPE_DEG off the line, and only the rest is timed.
+// If the car was already past the tape after reversing, the whole turn is timed instead.
 bool turnRightOffLine(float deg) {
   setMotors(Tune::TURN_PWM, 0);
   unsigned long t0 = millis();
+  unsigned long wholeTurnMs = deg / Speed::PIVOT_DEG_S * 1000 + Tune::PIVOT_START_MS;
   bool wasWhite = false, seen = false;
-  while (!seen && millis() - t0 < 500) {
+  while (!seen && millis() - t0 < wholeTurnMs) {
     if (!waitMs(2)) return false;
     bool black = digitalRead(Pins::IR_LEFT) == HIGH;
     if (!black) wasWhite = true;
@@ -361,6 +365,7 @@ bool turnRightOffLine(float deg) {
   }
   Log.print(seen ? ">>> Left IR crossed the tape after " : ">>> Left IR missed the tape, waited ");
   Log.print((int)(millis() - t0)); Log.println("ms");
+  if (!seen) return true;
   return waitMs(max(0.0f, deg - Tune::TAPE_DEG) / Speed::PIVOT_DEG_S * 1000);
 }
 
