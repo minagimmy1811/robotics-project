@@ -41,24 +41,24 @@ namespace Car {
 namespace Speed {  // Measured on the floor
   constexpr float FWD_CM_S = 23.0f;   // At DRIVE_PWM
   constexpr float REV_CM_S = 21.0f;   // At REVERSE_PWM
-  constexpr float BACK_PIVOT_DEG_S = 100.0f;  // Right wheel reversing, left wheel stopped
-  constexpr float PIVOT_DEG_S = 105.0f; // At TURN_PWM, one wheel turning
+  constexpr float PIVOT_DEG_S = 110.0f; // At TURN_PWM, one wheel turning
 }
 
 namespace Tune {
   // PID line following (error in cm, output in PWM)
-  constexpr float KP = 40.0f;
-  constexpr float KI = 25.0f;
+  constexpr float KP = 28.0f;
+  constexpr float KI = 15.0f;
   constexpr float KD = 0.5f;
   constexpr int BASE_PWM = 190;
-  constexpr int MAX_PWM = 225;
+  constexpr int MAX_PWM = 215;
 
   // Fixed moves
-  constexpr int START_MS = 200;     // Time the motors need to get the parked car moving
+  constexpr int START_MS = 80;      // Time the motors need to get the parked car moving
   constexpr int DRIVE_PWM = 205;
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
-  constexpr int ARC_OUT = 215, ARC_IN = 150;  // Gentle right turn that keeps the puck
+  constexpr int ARC_PWM = 205;      // Left wheel only: right turn onto the line, keeps the puck
+  constexpr float ALIGN_CM = 16.0f; // Follow the line this far after backing up, before turning
 
   // Puck detection (distance thresholds in cm)
   constexpr int PUCK_MIN_CM = 2;
@@ -70,10 +70,10 @@ namespace Tune {
   // Goal
   constexpr int GOAL_TICKS = 4;                 // 20 ms of all-black
   constexpr unsigned long GOAL_MUTE_MS = 3500;  // Ignore the bar we have just left
-  constexpr float DROP_DEG = 15.0f;             // Swing left to put the puck beside the line
+  constexpr float DROP_DEG = 20.0f;             // Swing left to put the puck beside the line
   constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
 
-  constexpr float CROSS_CM = 5.0f;              // Drive over the line before turning onto it
+  constexpr float CROSS_CM = 9.0f;              // Drive over the line before turning onto it
   constexpr unsigned long LOOP_MS = 5;
   constexpr unsigned long PING_MS = 50;
   constexpr unsigned long LOG_MS = 200;
@@ -260,19 +260,6 @@ bool moveFor(int left, int right, unsigned long ms) {
 
 bool backCm(float cm) { return moveFor(-Tune::REVERSE_PWM, -Tune::REVERSE_PWM, cm / Speed::REV_CM_S * 1000); }
 
-// Backs up straight, then keeps the right wheel reversing so the nose swings right.
-// Turning while already rolling is reliable; a short turn from standstill hardly moves the car.
-bool backThenTurnRight(float cm, float deg) {
-  setMotors(-Tune::REVERSE_PWM * 3 / 4, -Tune::REVERSE_PWM * 3 / 4);
-  delay(30);
-  setMotors(-Tune::REVERSE_PWM, -Tune::REVERSE_PWM);
-  if (!waitMs(cm / Speed::REV_CM_S * 1000 + Tune::START_MS)) return false;
-  setMotors(0, -Tune::REVERSE_PWM);
-  bool ok = waitMs(deg / Speed::BACK_PIVOT_DEG_S * 1000);
-  brake();
-  return ok;
-}
-
 // ============================================================================
 //  5. PID line following
 // ============================================================================
@@ -296,7 +283,7 @@ float lineError(const Line& l) {
   // No sensor sees the line: it is in the gap on lineSide. Steer harder the longer it is lost.
   if (lostSince == 0) lostSince = millis();
   float lostSec = (millis() - lostSince) / 1000.0f;
-  return lineSide * min(1.0f + 8.0f * lostSec, 4.0f);
+  return lineSide * min(1.0f + 5.0f * lostSec, 4.0f);
 }
 
 void followLine(const Line& l) {
@@ -325,7 +312,7 @@ void followLine(const Line& l) {
 // ============================================================================
 // Drives straight until the line is under the car, crosses it and turns right onto it.
 void rejoinLine() {
-  Log.println(">>> Pushing the puck back to the line");
+  Log.println(">>> Driving into the puck");
   setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
   int white = 0;
   unsigned long t0 = millis();
@@ -335,37 +322,58 @@ void rejoinLine() {
     if (white < 10) white = l.any() ? 0 : white + 1;          // First get off the old line
     else if (l.any()) break;
   }
+  Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
   if (!waitMs(Tune::CROSS_CM / Speed::FWD_CM_S * 1000)) return;
 
-  setMotors(Tune::ARC_OUT, Tune::ARC_IN);
+  setMotors(Tune::ARC_PWM, 0);
   t0 = millis();
   while (millis() - t0 < 3000) {
     if (!waitMs(Tune::LOOP_MS)) return;
     Line l = readLine();
     if (millis() - t0 > 100 && (l.center || l.right) && !l.all()) break;
   }
+  Log.print(">>> Turned onto the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
   lineSide = 1;
   resetPid();
   goalMuteUntil = millis() + 400;                             // Get straight on the line first
 }
 
+// Reversing leaves the front caster backwards, and it kicks the car sideways when it flips.
+// Following the line forward for a moment straightens the caster and the car, so the turn
+// towards the puck always starts from a known direction.
+bool alignOnLine() {
+  resetPid();
+  lineSide = 1;
+  unsigned long ms = Tune::ALIGN_CM / Speed::FWD_CM_S * 1000 + Tune::START_MS;
+  unsigned long t0 = millis();
+  while (millis() - t0 < ms) {
+    followLine(readLine());
+    if (!waitMs(Tune::LOOP_MS)) return false;
+  }
+  return true;
+}
+
 bool collectPuck(int cm) {
   float x = Car::SONAR_X + cm + Car::PUCK_RADIUS;             // Puck position from the axle
   float y = Car::SONAR_Y;
-  float yNeeded = x < Car::HOOK_CLEAR ? sqrtf(Car::HOOK_CLEAR * Car::HOOK_CLEAR - x * x) : y;
+  float side = x - Car::HALF_TRACK;                           // The hook swings around the right wheel
+  float yNeeded = side < Car::HOOK_CLEAR ? sqrtf(Car::HOOK_CLEAR * Car::HOOK_CLEAR - side * side) : y;
   float back = max(0.0f, yNeeded - y);
 
-  // The turn swings around the left wheel, which also moves the car. Repeat to settle on the angle.
+  // The turn swings around the right wheel, which also moves the car. Repeat to settle on the angle.
   float angle = 0;
   for (int i = 0; i < 5; i++) {
-    angle = atan2f(x + Car::HALF_TRACK * (1 - cosf(angle)), y + back + Car::HALF_TRACK * sinf(angle));
+    angle = atan2f(x - Car::HALF_TRACK * (1 - cosf(angle)), y + back - Car::HALF_TRACK * sinf(angle));
   }
   float deg = angle * 180.0f / PI;
 
   Log.print(">>> PUCK at "); Log.print(cm); Log.print("cm: back "); Log.print(back, 0);
   Log.print("cm, turn "); Log.print(deg, 0); Log.println("deg");
 
-  if (!backThenTurnRight(back, deg)) return false;
+  if (!backCm(back + Tune::ALIGN_CM)) return false;
+  if (!alignOnLine()) return false;
+  setMotors(Tune::TURN_PWM, 0);                               // Turn right while still rolling
+  if (!waitMs(deg / Speed::PIVOT_DEG_S * 1000)) return false;
   rejoinLine();
   return !stopped;
 }
