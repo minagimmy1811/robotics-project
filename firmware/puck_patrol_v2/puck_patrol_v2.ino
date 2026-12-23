@@ -60,7 +60,7 @@ namespace Tune {
   constexpr int DRIVE_PWM = 205;
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
-  constexpr float CROSS_CM = 3.0f;  // Drive over the new line before curving onto it
+  constexpr float CROSS_CM = 5.0f;  // Drive over the new line before curving onto it
   constexpr int NUDGE_MS = 200;     // Right nudge after catching the puck
   constexpr int CURVE_MS = 400;     // Gentle curve onto the line before spinning on the spot
   constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
@@ -84,7 +84,8 @@ namespace Tune {
   constexpr unsigned long GOAL_MUTE_MS = 3500;  // Ignore the bar we have just left
   constexpr float DROP_DEG = 35.0f;             // Swing left far enough that the next lap misses the puck
   constexpr unsigned long DROP_MAX_MS = 1200;   // Never swing left longer than this
-  constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
+  constexpr float DROP_OUT_CM = 12.0f;          // Push the puck this far away from the track
+  constexpr float DROP_BACK_CM = 9.0f;          // Back out this much further than it drove in
 
   constexpr unsigned long MANUAL_MS = 300;      // Driving by hand: one key press moves the car this long
 
@@ -389,7 +390,7 @@ void rejoinLine(float puckCm) {
     else setMotors(Tune::SPIN_PWM, -Tune::SPIN_PWM);
     if (!waitMs(Tune::LOOP_MS)) return;
     l = readLine();
-    if (white < 10) white = l.any() ? 0 : white + 1;
+    if (white < 5) white = l.any() ? 0 : white + 1;
     else if (l.any() && !l.all()) break;
   }
   Log.print(">>> Turned onto the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
@@ -458,8 +459,9 @@ bool collectPuck(int cm) {
   return !stopped;
 }
 
-// Swings left, leaves the puck beside the goal, backs out and finds the line again.
-void dropPuck() {
+// Swings left and, with a puck, drives a bit off the track to leave it well beside the goal.
+// Then backs out the same way, so the next lap can't pick the puck up again.
+void dropPuck(bool carrying) {
   Log.println(">>> Dropping at the goal");
   // Time alone is unreliable: with a weak battery or a heavy puck the car hardly turns. So also
   // keep turning until the middle sensor has left the goal bar.
@@ -474,7 +476,12 @@ void dropPuck() {
   }
   brake();
   Log.print(">>> Turned away from the goal for "); Log.print((int)(millis() - t0)); Log.println("ms");
-  if (!backCm(Tune::DROP_BACK_CM)) return;
+  float outCm = carrying ? Tune::DROP_OUT_CM : 0;
+  if (carrying) {
+    Log.println(">>> Pushing the puck away from the track");
+    if (!moveFor(Tune::DRIVE_PWM, Tune::DRIVE_PWM, outCm / Speed::FWD_CM_S * 1000)) return;
+  }
+  if (!backCm(outCm + Tune::DROP_BACK_CM)) return;
 }
 
 void leaveGoal() {
@@ -525,7 +532,7 @@ void missionTick() {
     brake();
     if (ACTIVE_MODE == Mode::LINE_ONLY) { finish(); return; }
     if (state == State::DELIVER) pucksDelivered++;
-    dropPuck();                      // Also frees any puck that was pushed along the line
+    dropPuck(state == State::DELIVER);  // Without a puck: a short version, in case one was pushed along
     if (stopped) return;
     if (!puckThisLap) { finish(); return; }
     puckThisLap = false;
