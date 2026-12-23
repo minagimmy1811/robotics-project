@@ -80,6 +80,7 @@ namespace Tune {
   constexpr int GOAL_TICKS = 4;                 // 20 ms of all-black
   constexpr unsigned long GOAL_MUTE_MS = 3500;  // Ignore the bar we have just left
   constexpr float DROP_DEG = 35.0f;             // Swing left far enough that the next lap misses the puck
+  constexpr unsigned long DROP_MAX_MS = 1200;   // Never swing left longer than this
   constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
 
   constexpr unsigned long LOOP_MS = 5;
@@ -435,7 +436,19 @@ bool collectPuck(int cm) {
 // Swings left, leaves the puck beside the goal, backs out and finds the line again.
 void dropPuck() {
   Log.println(">>> Dropping at the goal");
-  if (!moveFor(0, Tune::TURN_PWM, Tune::DROP_DEG / Speed::PIVOT_DEG_S * 1000)) return;
+  // Time alone is unreliable: with a weak battery or a heavy puck the car hardly turns. So also
+  // keep turning until the middle sensor has left the goal bar.
+  setMotors(0, Tune::TURN_PWM);
+  unsigned long t0 = millis();
+  unsigned long usualMs = Tune::DROP_DEG / Speed::PIVOT_DEG_S * 1000 + Tune::START_MS;
+  int white = 0;
+  while (millis() - t0 < Tune::DROP_MAX_MS) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    white = readLine().center ? 0 : white + 1;
+    if (millis() - t0 >= usualMs && white >= 3) break;
+  }
+  brake();
+  Log.print(">>> Turned away from the goal for "); Log.print((int)(millis() - t0)); Log.println("ms");
   if (!backCm(Tune::DROP_BACK_CM)) return;
 }
 
