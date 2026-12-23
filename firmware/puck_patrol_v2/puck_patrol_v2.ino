@@ -87,7 +87,7 @@ namespace Tune {
   constexpr unsigned long GOAL_MUTE_MS = 3500;  // Ignore the bar we have just left
   constexpr float DROP_DEG = 35.0f;             // Swing left far enough that the next lap misses the puck
   constexpr unsigned long DROP_MAX_MS = 1200;   // Never swing left longer than this
-  constexpr float DROP_OUT_CM = 12.0f;          // Push the puck this far away from the track
+  constexpr float DROP_OUT_CM = 5.0f;           // Push the puck this far away, but keep the wheels on the board
   constexpr float DROP_BACK_CM = 9.0f;          // Back out this much further than it drove in
 
   constexpr unsigned long MANUAL_MS = 300;      // Driving by hand: one key press moves the car this long
