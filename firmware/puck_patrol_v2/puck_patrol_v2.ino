@@ -79,7 +79,7 @@ namespace Tune {
   // Goal
   constexpr int GOAL_TICKS = 4;                 // 20 ms of all-black
   constexpr unsigned long GOAL_MUTE_MS = 3500;  // Ignore the bar we have just left
-  constexpr float DROP_DEG = 20.0f;             // Swing left to put the puck beside the line
+  constexpr float DROP_DEG = 35.0f;             // Swing left far enough that the next lap misses the puck
   constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
 
   constexpr unsigned long LOOP_MS = 5;
