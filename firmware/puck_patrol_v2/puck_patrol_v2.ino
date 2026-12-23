@@ -43,7 +43,7 @@ namespace Car {
 
 namespace Speed {  // Measured on the floor
   constexpr float FWD_CM_S = 23.0f;   // At DRIVE_PWM
-  constexpr float REV_CM_S = 21.0f;   // At REVERSE_PWM
+  constexpr float REV_CM_S = 31.0f;   // At REVERSE_PWM
   constexpr float PIVOT_DEG_S = 110.0f; // At TURN_PWM, one wheel turning
 }
 
@@ -69,8 +69,6 @@ namespace Tune {
   constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
-  constexpr int FIND_TAPE_MS = 900; // Longest swing back left when the sensor missed the tape
-  constexpr float BACK_TAPE_DEG = 5.0f;  // Same, when the tape was found on the way back (near corners)
   constexpr float LEFT_EXTRA_DEG = 25.0f;  // Curving left: past straight ahead, so the car meets its line
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
@@ -442,8 +440,7 @@ void rejoinLeft(float puckCm, float deg) {
 
 // Turns right on the right wheel. The front wheel drags, so time alone is unreliable: the left
 // IR sensor tells us when the nose has swung TAPE_DEG off the line, and only the rest is timed.
-// If the car was already past the tape after reversing, it swings back left until the sensor finds
-// the tape, and then turns right from there.
+// If the car was already past the tape after reversing, the whole turn is timed instead.
 bool turnRightOffLine(float deg) {
   setMotors(Tune::TURN_PWM, 0);
   unsigned long t0 = millis();
@@ -458,23 +455,7 @@ bool turnRightOffLine(float deg) {
   Log.print(seen ? ">>> Left IR crossed the tape after " : ">>> Left IR missed the tape, waited ");
   Log.print((int)(millis() - t0)); Log.println("ms");
   unsigned long restMs = max(0.0f, deg - Tune::TAPE_DEG) / Speed::PIVOT_DEG_S * 1000;
-  if (seen) return waitMs(restMs);
-
-  brake();
-  setMotors(-Tune::TURN_PWM, 0);
-  t0 = millis();
-  int black = 0;
-  while (black < 3 && millis() - t0 < Tune::FIND_TAPE_MS) {
-    if (!waitMs(2)) return false;
-    black = digitalRead(Pins::IR_LEFT) == HIGH ? black + 1 : 0;
-  }
-  unsigned long backMs = millis() - t0;
-  brake();
-  Log.print(black >= 3 ? ">>> Found the tape on the way back after " : ">>> No tape found on the way back, waited ");
-  Log.print((int)backMs); Log.println("ms");
-  setMotors(Tune::TURN_PWM, 0);
-  if (black < 3) return waitMs(backMs);                       // No tape: return to the timed turn
-  return waitMs(max(0.0f, deg - Tune::BACK_TAPE_DEG) / Speed::PIVOT_DEG_S * 1000 + Tune::PIVOT_START_MS);
+  return seen ? waitMs(restMs) : true;
 }
 
 bool collectPuck(int cm) {
