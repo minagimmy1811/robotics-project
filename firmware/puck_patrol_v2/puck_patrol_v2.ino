@@ -8,6 +8,7 @@
 // 5. FINISH : stop at the goal after a lap in which no new puck was found.
 //
 // Commands (Wi-Fi log window or Serial Monitor at 115200): r = run, s = stop.
+// While stopped, drive by hand: f = forward, b = back, a = turn left, d = turn right (arrow keys in the window).
 
 #include <WiFi.h>
 #include <ArduinoOTA.h>
@@ -83,6 +84,8 @@ namespace Tune {
   constexpr unsigned long DROP_MAX_MS = 1200;   // Never swing left longer than this
   constexpr float DROP_BACK_CM = 12.0f;         // Back out until the hook is clear
 
+  constexpr unsigned long MANUAL_MS = 300;      // Driving by hand: one key press moves the car this long
+
   constexpr unsigned long LOOP_MS = 5;
   constexpr unsigned long PING_MS = 50;
   constexpr unsigned long LOG_MS = 200;
@@ -112,6 +115,8 @@ LogPrint Log;
 State state = State::SEARCH;
 bool stopped = true;           // Always wait for 'r'
 bool startRequested = false;
+int manualLeft = 0, manualRight = 0;  // Driving by hand from the laptop
+unsigned long manualUntil = 0;
 bool sonarWorks = false;
 bool puckThisLap = false;
 bool wifiReady = false;
@@ -577,6 +582,12 @@ void setupWiFi() {
   else Log.println("Wi-Fi is slow, still trying. USB commands work.");
 }
 
+// A held key keeps repeating. When it is released or the Wi-Fi drops, the car stops after MANUAL_MS.
+void driveByHand(int left, int right) {
+  manualLeft = left; manualRight = right;
+  manualUntil = millis() + Tune::MANUAL_MS;
+}
+
 void readCommands() {
   static unsigned long lastMs = 0;
   if (millis() - lastMs < 20) return;
@@ -590,15 +601,21 @@ void readCommands() {
       if (logClient) logClient.stop();
       logClient = logServer.accept();
       logClient.setNoDelay(true);
-      Log.println("\n=== Connected: r = run, s = stop ===");
+      Log.println("\n=== Connected: r = run, s = stop, arrow keys = drive by hand ===");
       Log.print("Last restart: "); Log.println(restartReason());
     }
     while (logClient && logClient.available()) { char c = logClient.read(); if (c > ' ') cmd = c; }
   }
   while (Serial.available()) { char c = Serial.read(); if (c > ' ') cmd = c; }
 
-  if (cmd == 's') { stopped = true; startRequested = false; Log.println(">>> STOPPED"); }
-  if (cmd == 'r') { stopped = true; startRequested = true; }
+  if (cmd == 's') { stopped = true; startRequested = false; manualUntil = 0; Log.println(">>> STOPPED"); }
+  if (cmd == 'r') { stopped = true; startRequested = true; manualUntil = 0; }
+  if (stopped && !startRequested) {
+    if (cmd == 'f') driveByHand(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+    if (cmd == 'b') driveByHand(-Tune::REVERSE_PWM, -Tune::REVERSE_PWM);
+    if (cmd == 'a') driveByHand(-Tune::SPIN_PWM, Tune::SPIN_PWM);
+    if (cmd == 'd') driveByHand(Tune::SPIN_PWM, -Tune::SPIN_PWM);
+  }
 }
 
 void setup() {
@@ -631,8 +648,12 @@ void loop() {
   }
 
   if (stopped) {
-    if (leftPwm != 0 || rightPwm != 0) setMotors(0, 0);
-    updateSonarParked();
+    if (millis() < manualUntil) {      // Soft start: change the power in small steps
+      setMotors(leftPwm + constrain(manualLeft - leftPwm, -12, 12), rightPwm + constrain(manualRight - rightPwm, -12, 12));
+    } else {
+      if (leftPwm != 0 || rightPwm != 0) setMotors(0, 0);
+      updateSonarParked();
+    }
     if (state != State::DONE) digitalWrite(Pins::STATUS_LED, (millis() / 400) & 1);
   } else {
     missionTick();
