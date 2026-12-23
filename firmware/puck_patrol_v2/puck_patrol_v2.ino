@@ -12,6 +12,7 @@
 
 #include <WiFi.h>
 #include <ArduinoOTA.h>
+#include <lwip/sockets.h>
 #include "wifi_secret.h"  // WIFI_SSID and WIFI_PASSWORD
 
 enum class Mode { LINE_ONLY, FULL_MISSION };
@@ -138,7 +139,9 @@ size_t LogPrint::write(uint8_t b) {
   Serial.write(b);
   buf[len++] = (char)b;
   if (b == '\n' || len >= sizeof(buf)) {
-    if (logClient && logClient.connected()) logClient.write((const uint8_t*)buf, len);
+    // Never wait for the Wi-Fi: logClient.write() can block for seconds on a weak signal while the
+    // motors keep running. If the line can't be sent right now, it is skipped.
+    if (logClient && logClient.connected()) send(logClient.fd(), buf, len, MSG_DONTWAIT);
     len = 0;
   }
   return 1;
