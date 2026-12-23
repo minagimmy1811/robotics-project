@@ -67,6 +67,7 @@ namespace Tune {
   constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
+  constexpr int FIND_TAPE_MS = 900; // Longest swing back left when the sensor missed the tape
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
   // Puck detection (distance thresholds in cm)
@@ -396,7 +397,8 @@ void rejoinLine(float puckCm) {
 
 // Turns right on the right wheel. The front wheel drags, so time alone is unreliable: the left
 // IR sensor tells us when the nose has swung TAPE_DEG off the line, and only the rest is timed.
-// If the car was already past the tape after reversing, the whole turn is timed instead.
+// If the car was already past the tape after reversing, it swings back left until the sensor finds
+// the tape, and then turns right from there.
 bool turnRightOffLine(float deg) {
   setMotors(Tune::TURN_PWM, 0);
   unsigned long t0 = millis();
@@ -410,8 +412,23 @@ bool turnRightOffLine(float deg) {
   }
   Log.print(seen ? ">>> Left IR crossed the tape after " : ">>> Left IR missed the tape, waited ");
   Log.print((int)(millis() - t0)); Log.println("ms");
-  if (!seen) return true;
-  return waitMs(max(0.0f, deg - Tune::TAPE_DEG) / Speed::PIVOT_DEG_S * 1000);
+  unsigned long restMs = max(0.0f, deg - Tune::TAPE_DEG) / Speed::PIVOT_DEG_S * 1000;
+  if (seen) return waitMs(restMs);
+
+  brake();
+  setMotors(-Tune::TURN_PWM, 0);
+  t0 = millis();
+  int black = 0;
+  while (black < 3 && millis() - t0 < Tune::FIND_TAPE_MS) {
+    if (!waitMs(2)) return false;
+    black = digitalRead(Pins::IR_LEFT) == HIGH ? black + 1 : 0;
+  }
+  unsigned long backMs = millis() - t0;
+  brake();
+  Log.print(black >= 3 ? ">>> Found the tape on the way back after " : ">>> No tape found on the way back, waited ");
+  Log.print((int)backMs); Log.println("ms");
+  setMotors(Tune::TURN_PWM, 0);
+  return waitMs(black >= 3 ? restMs + Tune::PIVOT_START_MS : backMs);  // No tape: return to the timed turn
 }
 
 bool collectPuck(int cm) {
