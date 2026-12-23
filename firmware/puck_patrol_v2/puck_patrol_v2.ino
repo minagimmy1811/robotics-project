@@ -9,6 +9,7 @@
 //
 // Commands (Wi-Fi log window or Serial Monitor at 115200): r = run, s = stop.
 // While stopped, drive by hand: f = forward, b = back, a = turn left, d = turn right (arrow keys in the window).
+// l = switch between the two ways back to the line with a puck: straight across, or curving left.
 
 #include <WiFi.h>
 #include <ArduinoOTA.h>
@@ -69,6 +70,8 @@ namespace Tune {
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
   constexpr int FIND_TAPE_MS = 900; // Longest swing back left when the sensor missed the tape
+  constexpr float BACK_TAPE_DEG = 5.0f;  // Same, when the tape was found on the way back (near corners)
+  constexpr float LEFT_EXTRA_DEG = 25.0f;  // Curving left: past straight ahead, so the car meets its line
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
   // Puck detection (distance thresholds in cm)
@@ -118,6 +121,7 @@ LogPrint Log;
 State state = State::SEARCH;
 bool stopped = true;           // Always wait for 'r'
 bool startRequested = false;
+bool returnLeft = false;       // Way back to the line with a puck: false = straight across, true = curve left
 int manualLeft = 0, manualRight = 0;  // Driving by hand from the laptop
 unsigned long manualUntil = 0;
 bool sonarWorks = false;
@@ -399,6 +403,43 @@ void rejoinLine(float puckCm) {
   goalMuteUntil = millis() + 400;                             // Get straight on the line first
 }
 
+// The other way back: catches the puck, then curves left to the line it came from. A smaller turn
+// than going across, and it stays away from the other pucks inside the track.
+void rejoinLeft(float puckCm, float deg) {
+  Log.println(">>> Driving into the puck, then back to the left");
+  setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+  unsigned long puckMs = (puckCm + 2) / Speed::FWD_CM_S * 1000;
+  unsigned long t0 = millis(), last = t0, driven = 0;
+  while (driven < puckMs && millis() - t0 < 5000) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    unsigned long now = millis();
+    if (readLine().any()) {                                   // Still the old line: not turned enough
+      setMotors(Tune::TURN_PWM, 0);
+    } else {
+      setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+      driven += now - last;
+    }
+    last = now;
+  }
+
+  // Curve left, then straight until the line. If it takes too long, curve left again.
+  unsigned long turnMs = (deg + Tune::LEFT_EXTRA_DEG) / Speed::PIVOT_DEG_S * 1000;
+  t0 = millis();
+  while (millis() - t0 < 5000) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    if (readLine().any()) break;
+    unsigned long t = millis() - t0;
+    if (t < turnMs || t > turnMs + 1300) setMotors(gentleInner(), Tune::ARC_PWM);
+    else                                 setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+  }
+  Log.print(">>> Back on the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
+  t0 = millis();
+  while (millis() - t0 < 500 && !readLine().center) if (!waitMs(Tune::LOOP_MS)) return;
+  lineSide = 1;
+  resetPid();
+  goalMuteUntil = millis() + 400;                             // Get straight on the line first
+}
+
 // Turns right on the right wheel. The front wheel drags, so time alone is unreliable: the left
 // IR sensor tells us when the nose has swung TAPE_DEG off the line, and only the rest is timed.
 // If the car was already past the tape after reversing, it swings back left until the sensor finds
@@ -432,7 +473,8 @@ bool turnRightOffLine(float deg) {
   Log.print(black >= 3 ? ">>> Found the tape on the way back after " : ">>> No tape found on the way back, waited ");
   Log.print((int)backMs); Log.println("ms");
   setMotors(Tune::TURN_PWM, 0);
-  return waitMs(black >= 3 ? restMs + Tune::PIVOT_START_MS : backMs);  // No tape: return to the timed turn
+  if (black < 3) return waitMs(backMs);                       // No tape: return to the timed turn
+  return waitMs(max(0.0f, deg - Tune::BACK_TAPE_DEG) / Speed::PIVOT_DEG_S * 1000 + Tune::PIVOT_START_MS);
 }
 
 bool collectPuck(int cm) {
@@ -455,7 +497,9 @@ bool collectPuck(int cm) {
   if (!backCm(back)) return false;
   if (!turnRightOffLine(deg)) return false;
   float distance = sqrtf(x * x + (y + back) * (y + back));
-  rejoinLine(max(5.0f, distance - Car::PUCK_IN_HOOK));
+  float puckCm = max(5.0f, distance - Car::PUCK_IN_HOOK);
+  if (returnLeft) rejoinLeft(puckCm, deg);
+  else            rejoinLine(puckCm);
   return !stopped;
 }
 
@@ -509,6 +553,7 @@ void startRun() {
   resetPid();
   digitalWrite(Pins::STATUS_LED, LOW);
   sonarWorks = checkSonar();
+  Log.println(returnLeft ? ">>> Way back: curve left" : ">>> Way back: straight across");
   Log.println(sonarWorks ? ">>> RUN: right sonar OK" : ">>> RUN: RIGHT SONAR NOT ANSWERING, line following only");
   delay(150);                      // Let the log line reach the laptop before the motors start
   for (int pwm = 110; pwm < Tune::BASE_PWM; pwm += 10) { setMotors(pwm, pwm); delay(20); }  // Soft start
@@ -628,7 +673,7 @@ void readCommands() {
       if (logClient) logClient.stop();
       logClient = logServer.accept();
       logClient.setNoDelay(true);
-      Log.println("\n=== Connected: r = run, s = stop, arrow keys = drive by hand ===");
+      Log.println("\n=== Connected: r = run, s = stop, arrow keys = drive by hand, l = way back left/across ===");
       Log.print("Last restart: "); Log.println(restartReason());
     }
     while (logClient && logClient.available()) { char c = logClient.read(); if (c > ' ') cmd = c; }
@@ -638,6 +683,10 @@ void readCommands() {
   if (cmd == 's') { stopped = true; startRequested = false; manualUntil = 0; Log.println(">>> STOPPED"); }
   if (cmd == 'r') { stopped = true; startRequested = true; manualUntil = 0; }
   if (stopped && !startRequested) {
+    if (cmd == 'l') {
+      returnLeft = !returnLeft;
+      Log.println(returnLeft ? ">>> With a puck: CURVE LEFT to the same line" : ">>> With a puck: STRAIGHT ACROSS to the other side");
+    }
     if (cmd == 'f') driveByHand(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
     if (cmd == 'b') driveByHand(-Tune::REVERSE_PWM, -Tune::REVERSE_PWM);
     if (cmd == 'a') driveByHand(-Tune::SPIN_PWM, Tune::SPIN_PWM);
