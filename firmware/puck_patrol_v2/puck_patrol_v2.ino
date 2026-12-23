@@ -121,7 +121,7 @@ LogPrint Log;
 State state = State::SEARCH;
 bool stopped = true;           // Always wait for 'r'
 bool startRequested = false;
-bool returnLeft = false;       // Way back to the line with a puck: false = straight across, true = curve left
+bool returnLeft = true;        // Way back to the line with a puck: true = curve left, false = straight across
 int manualLeft = 0, manualRight = 0;  // Driving by hand from the laptop
 unsigned long manualUntil = 0;
 bool sonarWorks = false;
