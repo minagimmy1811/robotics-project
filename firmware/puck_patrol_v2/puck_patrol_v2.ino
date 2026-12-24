@@ -65,6 +65,7 @@ namespace Tune {
   constexpr int NUDGE_MS = 450;     // Bend right after catching the puck, to meet the next line at an angle
   constexpr int CURVE_MS = 400;     // Gentle curve onto the line before spinning on the spot
   constexpr unsigned long LOOK_MS = 700;        // Line lost this long without a puck: look around
+  constexpr int LOOK_PWM = 255;                 // Full power: from standstill the taped front wheel holds it back
   constexpr unsigned long LOOK_ON_MS = 400;     // Turn further to the same side
   constexpr unsigned long LOOK_BACK_MS = 1500;  // Then to the other side
   constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
@@ -89,7 +90,7 @@ namespace Tune {
   constexpr float DROP_DEG = 35.0f;             // Swing left far enough that the next lap misses the puck
   constexpr unsigned long DROP_MAX_MS = 1200;   // Never swing left longer than this
   constexpr float DROP_OUT_CM = 5.0f;           // Push the puck this far away, but keep the wheels on the board
-  constexpr float DROP_BACK_CM = 9.0f;          // Back out this much further than it drove in
+  constexpr float DROP_BACK_CM = 13.0f;         // Back out this much further than it drove in
 
   constexpr unsigned long MANUAL_MS = 300;      // Driving by hand: one key press moves the car this long
 
@@ -344,7 +345,7 @@ void followLine(const Line& l) {
   unsigned long lostMs = lostSince == 0 ? 0 : millis() - lostSince;
   if (state == State::SEARCH && lostMs > Tune::LOOK_MS && lostMs <= Tune::LOOK_MS + Tune::LOOK_ON_MS + Tune::LOOK_BACK_MS) {
     int side = lostMs <= Tune::LOOK_MS + Tune::LOOK_ON_MS ? lineSide : -lineSide;
-    setMotors(side * Tune::SPIN_PWM, -side * Tune::SPIN_PWM);
+    setMotors(side * Tune::LOOK_PWM, -side * Tune::LOOK_PWM);
     sonarMuteUntil = millis() + 300;
     return;
   }
@@ -584,7 +585,8 @@ void missionTick() {
 
   followLine(l);
 
-  if (ACTIVE_MODE == Mode::FULL_MISSION && sonarWorks && state == State::SEARCH && detectPuckMoving() > 0) {
+  if (ACTIVE_MODE == Mode::FULL_MISSION && sonarWorks && state == State::SEARCH
+      && millis() > sonarMuteUntil && detectPuckMoving() > 0) {
     brake();
     int cm = measurePuckStopped();
     if (cm < 0) {
