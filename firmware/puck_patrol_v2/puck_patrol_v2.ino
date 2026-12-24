@@ -91,6 +91,7 @@ namespace Tune {
   constexpr unsigned long DROP_MAX_MS = 1200;   // Never swing left longer than this
   constexpr float DROP_OUT_CM = 5.0f;           // Push the puck this far away, but keep the wheels on the board
   constexpr float DROP_BACK_CM = 13.0f;         // Back out this much further than it drove in
+  constexpr unsigned long LEAVE_MS = 300;       // Turn right this long after a drop if the sensor stays on black
 
   constexpr unsigned long MANUAL_MS = 300;      // Driving by hand: one key press moves the car this long
 
@@ -526,9 +527,15 @@ void dropPuck(bool carrying) {
 void leaveGoal() {
   setMotors(Tune::TURN_PWM, -Tune::TURN_PWM);
   unsigned long t0 = millis();
+  // The middle sensor can still be on the goal bar here. Stopping on that black would leave the car
+  // pointing at the puck, so wait for white first, or turn for at least LEAVE_MS.
+  bool sawWhite = false;
   while (millis() - t0 < 800) {
     if (!waitMs(Tune::LOOP_MS)) return;
-    if (millis() - t0 > 60 && readLine().center) break;
+    bool black = readLine().center;
+    if (!black) sawWhite = true;
+    unsigned long ms = millis() - t0;
+    if (black && ((sawWhite && ms > 60) || ms > Tune::LEAVE_MS)) break;
   }
   brake();
   lineSide = 1;
