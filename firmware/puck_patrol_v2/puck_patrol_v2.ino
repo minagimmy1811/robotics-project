@@ -72,6 +72,8 @@ namespace Tune {
   constexpr unsigned long LOOK_ON_MS = 400;     // Turn further to the same side
   constexpr unsigned long LOOK_ON_PUCK_MS = 1000;  // The same with a puck, which makes turning slower
   constexpr unsigned long LOOK_BACK_MS = 1500;  // Then to the other side
+  constexpr unsigned long PUSH_MS = 1300;  // Driving to a line longer than this: probably held up, push harder
+  constexpr unsigned long HELD_UP_MS = 1000;  // The same while following the line with a puck
   constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
   constexpr float UNSTICK_CM = 4.0f;  // Back up this far off the edge of the paper, then turn again
   constexpr int PUCK_TURN_PWM = 255;  // A puck in the hook makes turning about half as fast
@@ -377,6 +379,18 @@ void followLine(const Line& l) {
   int outer = min(Tune::MAX_PWM, (int)(Tune::BASE_PWM + fabsf(out) * 0.3f));
   if (inner < 110) inner = 0;                                 // Too weak to turn the wheel anyway
 
+  // The line sensors normally change several times a second. No change for a while means the car is
+  // probably held up, for example by thick tape: push harder. With a puck that happens more easily.
+  static int lastPattern = -1;
+  static unsigned long patternSince = 0;
+  int pattern = l.left * 4 + l.center * 2 + l.right;
+  if (pattern != lastPattern) { lastPattern = pattern; patternSince = millis(); }
+  if (millis() - patternSince > (state == State::DELIVER ? Tune::HELD_UP_MS : 2 * Tune::HELD_UP_MS)) {
+    outer = 255;
+    if (inner > 0) inner = 240;
+    sonarMuteUntil = max(sonarMuteUntil, millis() + 100);     // Pings switch the motors off for a moment
+  }
+
   // Line lost: turn on the spot, first further to the side where the line should be,
   // then all the way to the other side, in case it was on that side after all.
   unsigned long lostMs = lostSince == 0 ? 0 : millis() - lostSince;
@@ -402,6 +416,16 @@ void followLine(const Line& l) {
 //  6. Collect and deliver
 // ============================================================================
 // The line in front is under the sensors: cross it and turn right onto it.
+// Straight on towards a line that should be close. Taking longer than usual means the car is held up,
+// for example by thick tape: first full power, then one wheel at a time. Always forward, so a puck
+// stays in the hook.
+void driveToLine(unsigned long ms) {
+  if (ms < Tune::PUSH_MS)            setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+  else if (ms < Tune::PUSH_MS + 700) setMotors(255, 255);
+  else if ((ms / 300) % 2 == 0)      setMotors(255, 0);
+  else                               setMotors(0, 255);
+}
+
 // touchedMs: when the first sensor reached the line. withPuck: the hook is open in front, so the car
 // must never back up, or the puck stays behind.
 void turnOntoLine(unsigned long touchedMs, bool withPuck) {
@@ -498,7 +522,7 @@ void rejoinLeft(float puckCm, float deg) {
   t0 = millis();
   unsigned long lastLook = t0;
   while (millis() - t0 < 5000 && !anyBlackSince(lastLook)) {
-    if (millis() - t0 >= turnMs) setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+    if (millis() - t0 >= turnMs) driveToLine(millis() - t0 - turnMs);
     lastLook = millis();
     if (!waitMs(Tune::LOOP_MS)) return;
   }
