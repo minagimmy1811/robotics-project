@@ -570,6 +570,8 @@ void missionTick() {
     goalTicks = 0;
     brake();
     if (ACTIVE_MODE == Mode::LINE_ONLY) { finish(); return; }
+    // A whole lap without a new puck: just stop. Swinging left here would hit the delivered ones.
+    if (state == State::SEARCH && !puckThisLap) { finish(); return; }
     if (state == State::DELIVER) pucksDelivered++;
     dropPuck(state == State::DELIVER);  // Without a puck: a short version, in case one was pushed along
     if (stopped) return;
