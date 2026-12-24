@@ -389,7 +389,16 @@ void followLine(const Line& l) {
   static unsigned long patternSince = 0;
   int pattern = l.left * 4 + l.center * 2 + l.right;
   if (pattern != lastPattern) { lastPattern = pattern; patternSince = millis(); }
-  if (millis() - patternSince > (state == State::DELIVER ? Tune::HELD_UP_MS : 2 * Tune::HELD_UP_MS)) {
+  unsigned long heldMs = millis() - patternSince;
+  // Pushing alone does not help, for example with a wheel against a cup: rock free, always forward.
+  // Not on white: there the car is turning to find the line.
+  if (heldMs > 3 * Tune::HELD_UP_MS && l.any()) {
+    int phase = (heldMs / 350) % 3;
+    setMotors(phase == 2 ? 0 : 255, phase == 1 ? 0 : 255);
+    sonarMuteUntil = max(sonarMuteUntil, millis() + 100);
+    return;
+  }
+  if (heldMs > (state == State::DELIVER ? Tune::HELD_UP_MS : 2 * Tune::HELD_UP_MS)) {
     outer = 255;
     if (inner > 0) inner = 240;
     sonarMuteUntil = max(sonarMuteUntil, millis() + 100);     // Pings switch the motors off for a moment
