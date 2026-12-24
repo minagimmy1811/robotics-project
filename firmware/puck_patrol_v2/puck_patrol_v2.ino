@@ -46,6 +46,7 @@ namespace Speed {  // Measured on the floor
   constexpr float FWD_CM_S = 23.0f;   // At DRIVE_PWM
   constexpr float REV_CM_S = 31.0f;   // At REVERSE_PWM
   constexpr float PIVOT_DEG_S = 110.0f; // At TURN_PWM, one wheel turning
+  constexpr float PUCK_PIVOT_DEG_S = 70.0f;  // The same with a puck in the hook
 }
 
 namespace Tune {
@@ -73,6 +74,7 @@ namespace Tune {
   constexpr unsigned long LOOK_BACK_MS = 1500;  // Then to the other side
   constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
   constexpr float UNSTICK_CM = 4.0f;  // Back up this far off the edge of the paper, then turn again
+  constexpr int PUCK_TURN_PWM = 255;  // A puck in the hook makes turning about half as fast
   constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
@@ -400,8 +402,9 @@ void followLine(const Line& l) {
 //  6. Collect and deliver
 // ============================================================================
 // The line in front is under the sensors: cross it and turn right onto it.
-// touchedMs: when the first sensor reached the line.
-void turnOntoLine(unsigned long touchedMs) {
+// touchedMs: when the first sensor reached the line. withPuck: the hook is open in front, so the car
+// must never back up, or the puck stays behind.
+void turnOntoLine(unsigned long touchedMs, bool withPuck) {
   // Cross the line until all sensors are past it. The car often arrives at an angle, so the left
   // sensor crosses first and the right one last. Turning before the right sensor is across can miss
   // the line and send the car around the track the wrong way.
@@ -419,12 +422,13 @@ void turnOntoLine(unsigned long touchedMs) {
   Line l = readLine();
   unsigned long spinStart = t0;
   while (millis() - t0 < 8000) {
-    if (millis() - spinStart > Tune::STUCK_MS) {              // Normally takes 0.6-1.5 s
+    if (!withPuck && millis() - spinStart > Tune::STUCK_MS) {  // Normally takes 0.6-1.5 s
       Log.println(">>> Stuck? Backing up a little");
       if (!backCm(Tune::UNSTICK_CM)) return;
       spinStart = millis();
     }
     if (millis() - t0 < Tune::CURVE_MS) setMotors(Tune::ARC_PWM, gentleInner());
+    else if (withPuck) setMotors(Tune::PUCK_TURN_PWM, 0);     // Both wheels would creep back, away from the puck
     else setMotors(Tune::SPIN_PWM, -Tune::SPIN_PWM);
     if (!waitMs(Tune::LOOP_MS)) return;
     l = readLine();
@@ -464,7 +468,7 @@ void rejoinLine(float puckCm) {
   Log.print(">>> Extra right turn: "); Log.print(corrections * (int)Tune::LOOP_MS); Log.println("ms");
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
 
-  turnOntoLine(lastLook);
+  turnOntoLine(lastLook, true);
 }
 
 // The other way back: catches the puck, then curves left to the line it came from. A smaller turn
@@ -489,8 +493,8 @@ void rejoinLeft(float puckCm, float deg) {
   // Turn left past straight ahead, with one wheel only: the same move that turns well at the goal,
   // also with a puck. A gentle curve hardly turns the car. Then drive straight until the line.
   // If the line passes under the sensors during the turn, the car is already there.
-  setMotors(0, Tune::TURN_PWM);
-  unsigned long turnMs = (deg + Tune::LEFT_EXTRA_DEG) / Speed::PIVOT_DEG_S * 1000 + Tune::START_MS;
+  setMotors(0, Tune::PUCK_TURN_PWM);
+  unsigned long turnMs = (deg + Tune::LEFT_EXTRA_DEG) / Speed::PUCK_PIVOT_DEG_S * 1000 + Tune::START_MS;
   t0 = millis();
   unsigned long lastLook = t0;
   while (millis() - t0 < 5000 && !anyBlackSince(lastLook)) {
@@ -511,7 +515,7 @@ void rejoinLeft(float puckCm, float deg) {
   }
   if (rightBlackSince(touchedMs)) {
     Log.println(">>> This line is straight ahead: crossing it");
-    turnOntoLine(touchedMs);
+    turnOntoLine(touchedMs, true);
     return;
   }
   t0 = millis();
@@ -614,7 +618,7 @@ void leaveGoal() {
   }
   unsigned long touchedMs = lastLook;
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
-  turnOntoLine(touchedMs);
+  turnOntoLine(touchedMs, false);
   goalMuteUntil = millis() + Tune::GOAL_MUTE_MS;
   sonarMuteUntil = millis() + 800;
 }
