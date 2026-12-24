@@ -99,7 +99,7 @@ namespace Tune {
   constexpr float DROP_OUT_CM = 5.0f;           // Push the puck this far away, but keep the wheels on the board
   constexpr float DROP_BACK_CM = 13.0f;         // Back out this much further than it drove in
   constexpr int LEAVE_PWM = 235;                // Turning back after a drop
-  constexpr float LEAVE_TURN = 1.0f;            // Turn back this many times as long as the swing to the left
+  constexpr unsigned long LEAVE_MS = 300;       // Turn back this long after a usual swing, a little past straight ahead
   constexpr float PASS_BAR_CM = 23.0f;          // Then drive this far without looking, to get past the bar
 
   constexpr unsigned long MANUAL_MS = 300;      // Driving by hand: one key press moves the car this long
@@ -138,7 +138,7 @@ int manualLeft = 0, manualRight = 0;  // Driving by hand from the laptop
 unsigned long manualUntil = 0;
 bool sonarWorks = false;
 bool puckThisLap = false;
-unsigned long dropTurnMs = 0;   // How long the last swing at the goal took
+unsigned long dropExtraMs = 0;  // How much longer than usual the last swing at the goal took
 bool wifiReady = false;
 int pucksDelivered = 0;
 int leftPwm = 0, rightPwm = 0;
@@ -588,8 +588,9 @@ void dropPuck(bool carrying) {
     if (millis() - t0 >= usualMs && white >= 3) break;
   }
   brake();
-  dropTurnMs = millis() - t0;
-  Log.print(">>> Turned away from the goal for "); Log.print((int)dropTurnMs); Log.println("ms");
+  unsigned long swingMs = millis() - t0;
+  dropExtraMs = swingMs > usualMs ? swingMs - usualMs : 0;
+  Log.print(">>> Turned away from the goal for "); Log.print((int)swingMs); Log.println("ms");
   float outCm = carrying ? Tune::DROP_OUT_CM : 0;
   if (carrying) {
     Log.println(">>> Pushing the puck away from the track");
@@ -600,10 +601,10 @@ void dropPuck(bool carrying) {
 
 void leaveGoal() {
   // The sensors cannot tell the goal bar from the line, and after backing up the line is almost
-  // straight ahead. "Turn until black" therefore stops at once, still pointing at the puck. So undo
-  // the swing by time: the wheel that drove forward in dropPuck() now drives backwards.
+  // straight ahead. "Turn until black" therefore stops at once, still pointing at the puck. So turn
+  // back by time. Not as long as the swing: that was slow with the puck, this is fast without.
   Log.println(">>> Leaving the goal: turning back");
-  if (!moveFor(0, -Tune::LEAVE_PWM, dropTurnMs * Tune::LEAVE_TURN)) return;
+  if (!moveFor(0, -Tune::LEAVE_PWM, Tune::LEAVE_MS + dropExtraMs / 4)) return;
 
   // The car now stands beside the line, on the inside of the track, with the puck well to the left.
   // Drive straight past the bar without looking, then on to the next line, and turn right onto it.
