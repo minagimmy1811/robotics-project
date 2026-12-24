@@ -64,6 +64,9 @@ namespace Tune {
   constexpr float CROSS_CM = 5.0f;  // Drive over the new line before curving onto it
   constexpr int NUDGE_MS = 200;     // Right nudge after catching the puck
   constexpr int CURVE_MS = 400;     // Gentle curve onto the line before spinning on the spot
+  constexpr unsigned long LOOK_MS = 700;        // Line lost this long without a puck: look around
+  constexpr unsigned long LOOK_ON_MS = 400;     // Turn further to the same side
+  constexpr unsigned long LOOK_BACK_MS = 1500;  // Then to the other side
   constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
   constexpr float UNSTICK_CM = 4.0f;  // Back up this far off the edge of the paper, then turn again
   constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
@@ -119,7 +122,7 @@ LogPrint Log;
 State state = State::SEARCH;
 bool stopped = true;           // Always wait for 'r'
 bool startRequested = false;
-bool returnLeft = true;        // Way back to the line with a puck: true = curve left, false = straight across
+bool returnLeft = false;       // Way back to the line with a puck: true = curve left, false = straight across
 int manualLeft = 0, manualRight = 0;  // Driving by hand from the laptop
 unsigned long manualUntil = 0;
 bool sonarWorks = false;
@@ -336,7 +339,17 @@ void followLine(const Line& l) {
   int outer = min(Tune::MAX_PWM, (int)(Tune::BASE_PWM + fabsf(out) * 0.3f));
   if (inner < 110) inner = 0;                                 // Too weak to turn the wheel anyway
 
-  // Line lost for a while: more power, and a growing spiral until it is found again.
+  // Line lost without a puck: turn on the spot, first further to the side where the line should be,
+  // then all the way to the other side, in case it was on that side after all.
+  unsigned long lostMs = lostSince == 0 ? 0 : millis() - lostSince;
+  if (state == State::SEARCH && lostMs > Tune::LOOK_MS && lostMs <= Tune::LOOK_MS + Tune::LOOK_ON_MS + Tune::LOOK_BACK_MS) {
+    int side = lostMs <= Tune::LOOK_MS + Tune::LOOK_ON_MS ? lineSide : -lineSide;
+    setMotors(side * Tune::SPIN_PWM, -side * Tune::SPIN_PWM);
+    sonarMuteUntil = millis() + 300;
+    return;
+  }
+
+  // Still lost, or carrying a puck: more power, and a growing spiral until it is found again.
   unsigned long patience = state == State::DELIVER ? 1200 : 700;
   if (lostSince != 0 && millis() - lostSince > patience) {
     outer = 250;
