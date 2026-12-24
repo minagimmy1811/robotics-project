@@ -30,6 +30,7 @@ namespace Pins {
   constexpr int IR_LEFT = 13, IR_CENTER = 35, IR_RIGHT = 34;  // Black = HIGH
   constexpr int TRIG_RIGHT = 22, ECHO_RIGHT = 23;
   constexpr int STATUS_LED = 2;
+  constexpr int BOOT_BUTTON = 0;  // Button on the ESP32 board: start and stop
 }
 
 // Distances in cm, measured from the middle of the back axle.
@@ -807,6 +808,11 @@ void readCommands() {
   }
   while (Serial.available()) { char c = Serial.read(); if (c > ' ') cmd = c; }
 
+  // The BOOT button on the ESP32 starts and stops too, without laptop or Wi-Fi.
+  static int pressedTicks = 0;
+  pressedTicks = digitalRead(Pins::BOOT_BUTTON) == LOW ? pressedTicks + 1 : 0;
+  if (pressedTicks == 3) cmd = stopped ? 'r' : 's';           // Held for 60 ms, counts once per press
+
   if (cmd == 's') { stopped = true; startRequested = false; manualUntil = 0; Log.println(">>> STOPPED"); }
   if (cmd == 'r') { stopped = true; startRequested = true; manualUntil = 0; }
   if (stopped && !startRequested) {
@@ -829,6 +835,7 @@ void setup() {
   }
   setMotors(0, 0);
   for (int pin : { Pins::IR_LEFT, Pins::IR_CENTER, Pins::IR_RIGHT, Pins::ECHO_RIGHT }) pinMode(pin, INPUT);
+  pinMode(Pins::BOOT_BUTTON, INPUT_PULLUP);
   startLineSampler();
   attachInterrupt(digitalPinToInterrupt(Pins::ECHO_RIGHT), onEcho, CHANGE);
   delay(300);
