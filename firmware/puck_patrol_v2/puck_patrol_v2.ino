@@ -61,8 +61,8 @@ namespace Tune {
   constexpr int DRIVE_PWM = 205;
   constexpr int REVERSE_PWM = 215;
   constexpr int TURN_PWM = 215;
-  constexpr float CROSS_CM = 5.0f;  // Drive over the new line before curving onto it
-  constexpr int NUDGE_MS = 200;     // Right nudge after catching the puck
+  constexpr float CROSS_CM = 3.0f;  // Drive over the new line before curving onto it
+  constexpr int NUDGE_MS = 450;     // Bend right after catching the puck, to meet the next line at an angle
   constexpr int CURVE_MS = 400;     // Gentle curve onto the line before spinning on the spot
   constexpr unsigned long LOOK_MS = 700;        // Line lost this long without a puck: look around
   constexpr unsigned long LOOK_ON_MS = 400;     // Turn further to the same side
