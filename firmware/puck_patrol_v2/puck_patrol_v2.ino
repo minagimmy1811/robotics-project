@@ -75,6 +75,8 @@ namespace Tune {
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
   constexpr float LEFT_EXTRA_DEG = 25.0f;  // Curving left: past straight ahead, so the car meets its line
+  constexpr unsigned long RIGHT_ONLY_MS = 2000;  // After curving left: look for a lost line only on the right
+  constexpr float STEEP_CM = 6.0f;  // Curving left: right sensor on the line within this distance = line straight ahead
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
 
   // Puck detection (distance thresholds in cm)
@@ -127,7 +129,7 @@ LogPrint Log;
 State state = State::SEARCH;
 bool stopped = true;           // Always wait for 'r'
 bool startRequested = false;
-bool returnLeft = false;       // Way back to the line with a puck: true = curve left, false = straight across
+bool returnLeft = true;        // Way back to the line with a puck: true = curve left, false = straight across
 int manualLeft = 0, manualRight = 0;  // Driving by hand from the laptop
 unsigned long manualUntil = 0;
 bool sonarWorks = false;
@@ -140,7 +142,7 @@ int lineSide = 1;              // Side of the middle sensor where the line is: +
 int goalTicks = 0;
 int puckHits = 0, lastPuckCm = 0, sonarCm = -1;
 float pidError = 0, pidIntegral = 0;
-unsigned long goalMuteUntil = 0, sonarMuteUntil = 0;
+unsigned long goalMuteUntil = 0, sonarMuteUntil = 0, lineOnRightUntil = 0;
 unsigned long onBarUntil = 0;
 unsigned long lostSince = 0, lastPingMs = 0, lastLogMs = 0;
 
@@ -327,6 +329,8 @@ float lineError(const Line& l) {
   if (l.center) return -0.8f * lineSide;
 
   // No sensor sees the line: it is in the gap on lineSide. Steer harder the longer it is lost.
+  // Just after coming from the inside of the track, a lost line can only be on the right.
+  if (millis() < lineOnRightUntil) lineSide = 1;
   if (lostSince == 0) lostSince = millis();
   float lostSec = (millis() - lostSince) / 1000.0f;
   return lineSide * min(1.0f + 8.0f * lostSec, 4.0f);
@@ -356,7 +360,13 @@ void followLine(const Line& l) {
   }
 
   // Still lost, or carrying a puck: more power, and a growing spiral until it is found again.
+  // The track always turns right, so a line that stays lost with a puck is on the right after all.
   unsigned long patience = state == State::DELIVER ? 1200 : 700;
+  if (state == State::DELIVER && lineSide < 0 && lostMs > Tune::LOOK_MS) {
+    lineSide = 1;
+    resetPid();
+    return;
+  }
   if (lostSince != 0 && millis() - lostSince > patience) {
     outer = 250;
     inner = min(200, 130 + (int)(millis() - lostSince - patience) / 40);
@@ -467,11 +477,28 @@ void rejoinLeft(float puckCm, float deg) {
     else                                 setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
   }
   Log.print(">>> Back on the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
+
+  // Which line is this? With a puck the car sometimes hardly turns left and meets the top line
+  // instead of the left one. The top line is straight ahead, so the right sensor reaches it almost
+  // together with the left one: cross it and turn right. The left line comes in at a small angle,
+  // so the right sensor stays white: just start following.
+  t0 = millis();
+  bool straightAhead = readLine().right;
+  while (!straightAhead && millis() - t0 < Tune::STEEP_CM / Speed::FWD_CM_S * 1000) {
+    if (!waitMs(Tune::LOOP_MS)) return;
+    straightAhead = readLine().right;
+  }
+  if (straightAhead) {
+    Log.println(">>> This line is straight ahead: crossing it");
+    turnOntoLine();
+    return;
+  }
   t0 = millis();
   while (millis() - t0 < 500 && !readLine().center) if (!waitMs(Tune::LOOP_MS)) return;
   lineSide = 1;
   resetPid();
   goalMuteUntil = millis() + 400;                             // Get straight on the line first
+  lineOnRightUntil = millis() + Tune::RIGHT_ONLY_MS;
 }
 
 // Turns right on the right wheel. The front wheel drags, so time alone is unreliable: the left
