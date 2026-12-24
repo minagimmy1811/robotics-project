@@ -14,6 +14,7 @@
 #include <WiFi.h>
 #include <ArduinoOTA.h>
 #include <lwip/sockets.h>
+#include <esp_timer.h>
 #include "wifi_secret.h"  // WIFI_SSID and WIFI_PASSWORD
 
 enum class Mode { LINE_ONLY, FULL_MISSION };
@@ -68,13 +69,14 @@ namespace Tune {
   constexpr unsigned long LOOK_MS = 700;        // Line lost this long without a puck: look around
   constexpr int LOOK_PWM = 255;                 // Full power: from standstill the taped front wheel holds it back
   constexpr unsigned long LOOK_ON_MS = 400;     // Turn further to the same side
+  constexpr unsigned long LOOK_ON_PUCK_MS = 1000;  // The same with a puck, which makes turning slower
   constexpr unsigned long LOOK_BACK_MS = 1500;  // Then to the other side
   constexpr int STUCK_MS = 2000;    // Turning longer than this without finding the line: probably stuck
   constexpr float UNSTICK_CM = 4.0f;  // Back up this far off the edge of the paper, then turn again
   constexpr int SPIN_PWM = 220;     // Both wheels, turning on the spot to find the line
   constexpr int ARC_PWM = 235;      // Outer wheel while carrying a puck through a turn
   constexpr int ARC_INNER_PWM = 150;  // Inner wheel, pulsed for a gentle turn
-  constexpr float LEFT_EXTRA_DEG = 25.0f;  // Curving left: past straight ahead, so the car meets its line
+  constexpr float LEFT_EXTRA_DEG = 20.0f;  // Curving left: past straight ahead, so the car meets its line
   constexpr unsigned long RIGHT_ONLY_MS = 2000;  // After curving left: look for a lost line only on the right
   constexpr float STEEP_CM = 6.0f;  // Curving left: right sensor on the line within this distance = line straight ahead
   constexpr float TAPE_DEG = 14.0f; // The left IR reaches the tape after turning this far off the line
@@ -166,6 +168,30 @@ size_t LogPrint::write(uint8_t b) {
 // ============================================================================
 Line readLine() {
   return { digitalRead(Pins::IR_LEFT) == HIGH, digitalRead(Pins::IR_CENTER) == HIGH, digitalRead(Pins::IR_RIGHT) == HIGH };
+}
+
+// A hardware timer checks the line sensors 1000 times a second and remembers when each one last saw
+// black. The main code can pause for a moment (Wi-Fi, log), and then 2 cm of tape is easily missed.
+volatile uint32_t blackMs[3] = { 0, 0, 0 };  // Left, center, right
+
+void sampleLine(void*) {
+  uint32_t now = esp_timer_get_time() / 1000;
+  Line l = readLine();
+  if (l.left)   blackMs[0] = now;
+  if (l.center) blackMs[1] = now;
+  if (l.right)  blackMs[2] = now;
+}
+
+bool rightBlackSince(unsigned long t) { return blackMs[2] >= t; }
+bool anyBlackSince(unsigned long t) { return blackMs[0] >= t || blackMs[1] >= t || blackMs[2] >= t; }
+
+void startLineSampler() {
+  esp_timer_create_args_t args = {};
+  args.callback = sampleLine;
+  args.name = "line";
+  esp_timer_handle_t timer;
+  esp_timer_create(&args, &timer);
+  esp_timer_start_periodic(timer, 1000);
 }
 
 // Keeps the first real pulse after each ping. Short spikes and late pulses are noise.
@@ -349,24 +375,19 @@ void followLine(const Line& l) {
   int outer = min(Tune::MAX_PWM, (int)(Tune::BASE_PWM + fabsf(out) * 0.3f));
   if (inner < 110) inner = 0;                                 // Too weak to turn the wheel anyway
 
-  // Line lost without a puck: turn on the spot, first further to the side where the line should be,
+  // Line lost: turn on the spot, first further to the side where the line should be,
   // then all the way to the other side, in case it was on that side after all.
   unsigned long lostMs = lostSince == 0 ? 0 : millis() - lostSince;
-  if (state == State::SEARCH && lostMs > Tune::LOOK_MS && lostMs <= Tune::LOOK_MS + Tune::LOOK_ON_MS + Tune::LOOK_BACK_MS) {
-    int side = lostMs <= Tune::LOOK_MS + Tune::LOOK_ON_MS ? lineSide : -lineSide;
+  unsigned long lookOnMs = state == State::DELIVER ? Tune::LOOK_ON_PUCK_MS : Tune::LOOK_ON_MS;
+  if (lostMs > Tune::LOOK_MS && lostMs <= Tune::LOOK_MS + lookOnMs + Tune::LOOK_BACK_MS) {
+    int side = lostMs <= Tune::LOOK_MS + lookOnMs ? lineSide : -lineSide;
     setMotors(side * Tune::LOOK_PWM, -side * Tune::LOOK_PWM);
     sonarMuteUntil = millis() + 300;
     return;
   }
 
-  // Still lost, or carrying a puck: more power, and a growing spiral until it is found again.
-  // The track always turns right, so a line that stays lost with a puck is on the right after all.
-  unsigned long patience = state == State::DELIVER ? 1200 : 700;
-  if (state == State::DELIVER && lineSide < 0 && lostMs > Tune::LOOK_MS) {
-    lineSide = 1;
-    resetPid();
-    return;
-  }
+  // Still lost: more power, and a growing spiral until it is found again.
+  unsigned long patience = Tune::LOOK_MS + lookOnMs + Tune::LOOK_BACK_MS;
   if (lostSince != 0 && millis() - lostSince > patience) {
     outer = 250;
     inner = min(200, 130 + (int)(millis() - lostSince - patience) / 40);
@@ -379,24 +400,21 @@ void followLine(const Line& l) {
 //  6. Collect and deliver
 // ============================================================================
 // The line in front is under the sensors: cross it and turn right onto it.
-void turnOntoLine() {
+// touchedMs: when the first sensor reached the line.
+void turnOntoLine(unsigned long touchedMs) {
   // Cross the line until all sensors are past it. The car often arrives at an angle, so the left
   // sensor crosses first and the right one last. Turning before the right sensor is across can miss
   // the line and send the car around the track the wrong way.
   setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
   int white = 0;
-  unsigned long t0 = millis();
-  bool rightCrossed = readLine().right;
-  while (!(rightCrossed && white >= 3) && millis() - t0 < Tune::CROSS_MAX_CM / Speed::FWD_CM_S * 1000) {
+  while (!(rightBlackSince(touchedMs) && white >= 3) && millis() - touchedMs < Tune::CROSS_MAX_CM / Speed::FWD_CM_S * 1000) {
     if (!waitMs(Tune::LOOP_MS)) return;
-    Line now = readLine();
-    if (now.right) rightCrossed = true;
-    white = now.any() ? 0 : white + 1;
+    white = readLine().any() ? 0 : white + 1;
   }
 
   // Then curve right. The sensors come back to the line from the outside as the car lines up. One
   // wheel can get stuck at the edge of the paper, so after a while both wheels turn on the spot.
-  t0 = millis();
+  unsigned long t0 = millis();
   white = 0;
   Line l = readLine();
   unsigned long spinStart = t0;
@@ -426,9 +444,11 @@ void rejoinLine(float puckCm) {
   unsigned long t0 = millis();
   unsigned long puckMs = puckCm / Speed::FWD_CM_S * 1000;     // Time to reach the puck
   int corrections = 0;
+  unsigned long lastLook = t0;
   while (millis() - t0 < 5000) {
     if (!waitMs(Tune::LOOP_MS)) return;
-    bool black = readLine().any();
+    bool black = anyBlackSince(lastLook);
+    lastLook = millis();
     if (millis() - t0 > puckMs) {
       if (black) break;                                       // This is the line on the other side
       // The puck is in the hook: nudge right for a moment, so the car meets the line at an angle.
@@ -444,7 +464,7 @@ void rejoinLine(float puckCm) {
   Log.print(">>> Extra right turn: "); Log.print(corrections * (int)Tune::LOOP_MS); Log.println("ms");
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
 
-  turnOntoLine();
+  turnOntoLine(lastLook);
 }
 
 // The other way back: catches the puck, then curves left to the line it came from. A smaller turn
@@ -466,35 +486,36 @@ void rejoinLeft(float puckCm, float deg) {
     last = now;
   }
 
-  // Curve left, then straight until the line. If it takes too long, curve left again.
-  unsigned long turnMs = (deg + Tune::LEFT_EXTRA_DEG) / Speed::PIVOT_DEG_S * 1000;
+  // Turn left past straight ahead, with one wheel only: the same move that turns well at the goal,
+  // also with a puck. A gentle curve hardly turns the car. Then drive straight until the line.
+  // If the line passes under the sensors during the turn, the car is already there.
+  setMotors(0, Tune::TURN_PWM);
+  unsigned long turnMs = (deg + Tune::LEFT_EXTRA_DEG) / Speed::PIVOT_DEG_S * 1000 + Tune::START_MS;
   t0 = millis();
-  while (millis() - t0 < 5000) {
+  unsigned long lastLook = t0;
+  while (millis() - t0 < 5000 && !anyBlackSince(lastLook)) {
+    if (millis() - t0 >= turnMs) setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+    lastLook = millis();
     if (!waitMs(Tune::LOOP_MS)) return;
-    if (readLine().any()) break;
-    unsigned long t = millis() - t0;
-    if (t < turnMs || t > turnMs + 1300) setMotors(gentleInner(), Tune::ARC_PWM);
-    else                                 setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
   }
+  setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
+  unsigned long touchedMs = lastLook;
   Log.print(">>> Back on the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
 
   // Which line is this? With a puck the car sometimes hardly turns left and meets the top line
   // instead of the left one. The top line is straight ahead, so the right sensor reaches it almost
   // together with the left one: cross it and turn right. The left line comes in at a small angle,
   // so the right sensor stays white: just start following.
-  t0 = millis();
-  bool straightAhead = readLine().right;
-  while (!straightAhead && millis() - t0 < Tune::STEEP_CM / Speed::FWD_CM_S * 1000) {
+  while (!rightBlackSince(touchedMs) && millis() - touchedMs < Tune::STEEP_CM / Speed::FWD_CM_S * 1000) {
     if (!waitMs(Tune::LOOP_MS)) return;
-    straightAhead = readLine().right;
   }
-  if (straightAhead) {
+  if (rightBlackSince(touchedMs)) {
     Log.println(">>> This line is straight ahead: crossing it");
-    turnOntoLine();
+    turnOntoLine(touchedMs);
     return;
   }
   t0 = millis();
-  while (millis() - t0 < 500 && !readLine().center) if (!waitMs(Tune::LOOP_MS)) return;
+  while (millis() - t0 < 500 && blackMs[1] < touchedMs) if (!waitMs(Tune::LOOP_MS)) return;
   lineSide = 1;
   resetPid();
   goalMuteUntil = millis() + 400;                             // Get straight on the line first
@@ -584,14 +605,16 @@ void leaveGoal() {
   // Drive straight past the bar without looking, then on to the next line, and turn right onto it.
   Log.println(">>> Driving past the goal bar");
   setMotors(Tune::DRIVE_PWM, Tune::DRIVE_PWM);
-  unsigned long t0 = millis();
+  unsigned long t0 = millis(), lastLook = t0;
   unsigned long barMs = Tune::PASS_BAR_CM / Speed::FWD_CM_S * 1000 + Tune::START_MS;
   while (millis() - t0 < 4000) {
     if (!waitMs(Tune::LOOP_MS)) return;
-    if (millis() - t0 > barMs && readLine().any()) break;
+    if (millis() - t0 > barMs && anyBlackSince(lastLook)) break;
+    lastLook = millis();
   }
+  unsigned long touchedMs = lastLook;
   Log.print(">>> Reached the line after "); Log.print((int)(millis() - t0)); Log.println("ms");
-  turnOntoLine();
+  turnOntoLine(touchedMs);
   goalMuteUntil = millis() + Tune::GOAL_MUTE_MS;
   sonarMuteUntil = millis() + 800;
 }
@@ -759,6 +782,7 @@ void setup() {
   }
   setMotors(0, 0);
   for (int pin : { Pins::IR_LEFT, Pins::IR_CENTER, Pins::IR_RIGHT, Pins::ECHO_RIGHT }) pinMode(pin, INPUT);
+  startLineSampler();
   attachInterrupt(digitalPinToInterrupt(Pins::ECHO_RIGHT), onEcho, CHANGE);
   delay(300);
 
