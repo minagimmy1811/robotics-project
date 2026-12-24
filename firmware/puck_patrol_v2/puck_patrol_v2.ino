@@ -70,6 +70,7 @@ namespace Tune {
   constexpr unsigned long LOOK_MS = 700;        // Line lost this long without a puck: look around
   constexpr int LOOK_PWM = 255;                 // Full power: from standstill the taped front wheel holds it back
   constexpr unsigned long LOOK_ON_MS = 400;     // Turn further to the same side
+  constexpr unsigned long LOOK_PUCK_MS = 7000;    // With a puck: turn with one wheel for this long first
   constexpr unsigned long LOOK_ON_PUCK_MS = 1000;  // The same with a puck, which makes turning slower
   constexpr unsigned long LOOK_BACK_MS = 1500;  // Then to the other side
   constexpr unsigned long PUSH_MS = 1300;  // Driving to a line longer than this: probably held up, push harder
@@ -355,6 +356,9 @@ float lineError(const Line& l) {
   if (millis() < onBarUntil) { lineSide = 1; lostSince = 0; return 0; }
 
   if (l.right) { lineSide = 1;  return l.center ? 2.0f : 3.5f; }
+  // Just after coming from the inside of the track, the left sensor touches the line first. That does
+  // not mean "steer left", which would lead off the paper: cross it, then the line is on the right.
+  if (l.left && millis() < lineOnRightUntil) { lineSide = 1; return 0; }
   if (l.left)  { lineSide = -1; return l.center ? -2.0f : -4.0f; }
   if (l.center) return -0.8f * lineSide;
 
@@ -394,16 +398,21 @@ void followLine(const Line& l) {
   // Line lost: turn on the spot, first further to the side where the line should be,
   // then all the way to the other side, in case it was on that side after all.
   unsigned long lostMs = lostSince == 0 ? 0 : millis() - lostSince;
-  unsigned long lookOnMs = state == State::DELIVER ? Tune::LOOK_ON_PUCK_MS : Tune::LOOK_ON_MS;
-  if (lostMs > Tune::LOOK_MS && lostMs <= Tune::LOOK_MS + lookOnMs + Tune::LOOK_BACK_MS) {
-    int side = lostMs <= Tune::LOOK_MS + lookOnMs ? lineSide : -lineSide;
+  // With a puck this is the last resort: both wheels against each other make the car creep back, and
+  // the puck slips out of the open hook. So first keep turning with one wheel, at full power.
+  bool withPuck = state == State::DELIVER;
+  unsigned long lookMs = withPuck ? Tune::LOOK_PUCK_MS : Tune::LOOK_MS;
+  unsigned long lookOnMs = withPuck ? Tune::LOOK_ON_PUCK_MS : Tune::LOOK_ON_MS;
+  if (withPuck && lostMs > Tune::LOOK_MS && lostMs <= lookMs) { outer = Tune::PUCK_TURN_PWM; inner = 0; }
+  if (lostMs > lookMs && lostMs <= lookMs + lookOnMs + Tune::LOOK_BACK_MS) {
+    int side = lostMs <= lookMs + lookOnMs ? lineSide : -lineSide;
     setMotors(side * Tune::LOOK_PWM, -side * Tune::LOOK_PWM);
     sonarMuteUntil = millis() + 300;
     return;
   }
 
   // Still lost: more power, and a growing spiral until it is found again.
-  unsigned long patience = Tune::LOOK_MS + lookOnMs + Tune::LOOK_BACK_MS;
+  unsigned long patience = lookMs + lookOnMs + Tune::LOOK_BACK_MS;
   if (lostSince != 0 && millis() - lostSince > patience) {
     outer = 250;
     inner = min(200, 130 + (int)(millis() - lostSince - patience) / 40);
